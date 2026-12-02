@@ -288,7 +288,7 @@
     </div>
   </div>
 </div>
-<div class="ver">v9 · 12/02</div>
+<div class="ver">v10 · 12/02</div>
 <div class="toast" id="toast"></div>
 
 <section class="sheet" id="compose" aria-label="메모 쓰기">
@@ -323,7 +323,7 @@ import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
    ========================================================================= */
 const STORAGE_KEY = 'myearth.v1';
 const TEX_BASE = 'https://cdn.jsdelivr.net/gh/mrdoob/three.js@r160/examples/textures/planets/';
-const SIM_T = 0.62;               // AI 임베딩 유사도가 이 값 이상이면 같은 주제(같은 색). 높을수록 엄격 → 색이 다양해짐
+const SIM_T = 0.7;                // AI 임베딩 유사도가 이 값 이상이면 같은 주제(같은 색). 높을수록 엄격 → 색이 다양해짐
 const MAX_SHADER_LIGHTS = 120;    // 지표면 셰이더에 직접 그리는 최대 빛 개수
 const PALETTE = [                 // 청록, 블루, 퍼플, 핑크, 오렌지, 골드
   { name: '청록', hex: '#2fe3cf' },
@@ -336,6 +336,8 @@ const PALETTE = [                 // 청록, 블루, 퍼플, 핑크, 오렌지, 
   { name: '스카이', hex: '#5fd0ff' },
   { name: '레드', hex: '#ff5a5a' },
   { name: '라벤더', hex: '#d6a8ff' },
+  { name: '그린', hex: '#2ee66b' },
+  { name: '마젠타', hex: '#f04bff' },
 ];
 // 새 지역이 생겨날 후보 위치 (실제 도시 불빛이 있는 육지 좌표)
 const ANCHORS = [
@@ -496,11 +498,23 @@ function computeLinks(memos) {
   return [...pairs.values()];
 }
 
+const hueOf = hex => { const c = new THREE.Color(hex), h = {}; c.getHSL(h); return h.h * 360; };
+let PAL_HUES = null;
 function nextColorIdx(regions) {
+  if (!PAL_HUES) PAL_HUES = PALETTE.map(p => hueOf(p.hex));
   const used = new Array(PALETTE.length).fill(0);
   regions.forEach(r => used[r.colorIdx % PALETTE.length]++);
-  let best = 0;
-  for (let i = 1; i < used.length; i++) if (used[i] < used[best]) best = i;
+  const min = Math.min(...used);
+  const recent = regions.slice(-5).map(r => PAL_HUES[r.colorIdx % PALETTE.length]);
+  let best = 0, bestD = -1;
+  for (let i = 0; i < used.length; i++) {
+    if (used[i] !== min) continue;
+    // 최근에 쓴 색들과 색상(hue)이 가장 먼 색을 고른다 → 비슷한 색이 연달아 나오지 않음
+    let d = 360;
+    recent.forEach(h => { const x = Math.abs(PAL_HUES[i] - h); d = Math.min(d, Math.min(x, 360 - x)); });
+    d += Math.random() * 6;
+    if (d > bestD) { bestD = d; best = i; }
+  }
   return best;
 }
 
