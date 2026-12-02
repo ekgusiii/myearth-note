@@ -1462,7 +1462,7 @@ function prepItems(items, color, base, o = {}) {
     const axis = new THREE.Vector3().crossVectors(it.from, it.to);
     if (axis.lengthSq() < 1e-8) axis.set(0, 1, 0).cross(it.from);
     Object.assign(it, {
-      ang: angleBetween(it.from, it.to), axis: axis.normalize(), ts: base + (i / Math.max(1, n)) * (o.span || 380) + Math.random() * 60,
+      ang: angleBetween(it.from, it.to), axis: axis.normalize(), ts: base + (o.out ? Math.random() : i / Math.max(1, n)) * (o.span || 380) + Math.random() * 60,
       dur: (o.dur || 850) + Math.random() * (o.durv || 250), out: !!o.out, curve: .22 + Math.random() * .1, ph: Math.random() * 6.28,
       arrived: false, color: hc, tail: makeTail(),
     });
@@ -1572,17 +1572,22 @@ async function runScatter() {
     const cv = new THREE.Vector3(); members.forEach(m => cv.add(latLonToVec3(m.lat, m.lon)));
     const center = cv.lengthSq() > 1e-6 ? cv.normalize() : latLonToVec3(region.lat, region.lon);
     const items = [];
+    // 색마다 방향·길쭉함이 제각각인 불규칙한 구름 모양으로 퍼지고, 몇 개는 멀리 떠내려간다
+    const main = Math.random() * Math.PI * 2, stretch = 0.35 + Math.random() * 0.5;
     for (const m of members) {
       let to = null;
       for (let i = 0; i < 40 && !to; i++) {
-        const c = offsetOnSphere(center, 0.14 + Math.random() * 0.3, Math.random() * Math.PI * 2);
-        if (placed.every(p => angleBetween(p, c) > 0.12)) to = c;
+        const far = Math.random() < 0.22;
+        const rr = 0.1 + Math.pow(Math.random(), 1.6) * (far ? 0.95 : 0.5);
+        let ang = Math.random() < 0.6 ? main + (Math.random() < 0.5 ? 0 : Math.PI) + (Math.random() - 0.5) * (1.2 + (1 - stretch) * 3) : Math.random() * Math.PI * 2;
+        const c = offsetOnSphere(center, rr, ang + (Math.random() - 0.5) * 0.4);
+        if (placed.every(p => angleBetween(p, c) > 0.09)) to = c;
       }
       to = to || offsetOnSphere(center, 0.3, Math.random() * Math.PI * 2);
       placed.push(to);
       items.push({ memo: m, from: latLonToVec3(m.lat, m.lon), to, entry: lightEntries.find(e => e.memo === m) });
     }
-    prepItems(items, colorOf(region.colorIdx), ri * REGION_STAGGER, { out: true, span: 140, dur: 1100, durv: 300 });
+    prepItems(items, colorOf(region.colorIdx), ri * REGION_STAGGER, { out: true, span: 260, dur: 1000, durv: 700 });
     return { region, memos, center, items };
   });
   const allItems = plans.flatMap(p => p.items);
