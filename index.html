@@ -82,6 +82,14 @@
     padding: 4px 2px;
   }
   #compose textarea::placeholder { color: rgba(205,218,240,0.32); }
+  .picker { display: flex; align-items: center; gap: 7px; margin-top: 8px; flex-wrap: wrap; }
+  body.editing-memo .picker { display: none; }
+  .pk { width: 20px; height: 20px; border-radius: 50%; border: 0; padding: 0; cursor: pointer; flex: none;
+    background: var(--c); opacity: .62; position: relative; transition: transform .15s ease, opacity .15s ease; }
+  .pk:hover { opacity: .9; }
+  .pk.on { opacity: 1; transform: scale(1.15); box-shadow: 0 0 0 2px rgba(7,12,22,.9), 0 0 0 3.5px rgba(235,242,255,.85), 0 0 14px var(--c); }
+  .pk.auto { background: conic-gradient(#ff5ea8, #ffcd52, #9be564, #2fe3cf, #4f8cff, #9d72ff, #ff5ea8); }
+  .pk-label { font-size: 12px; color: rgba(205,218,240,0.4); margin-left: 2px; }
   .row { display: flex; align-items: center; justify-content: space-between; margin-top: 10px; }
   .btn {
     border: 0; background: transparent; color: var(--ink-dim); font: inherit; font-size: 15px;
@@ -288,12 +296,13 @@
     </div>
   </div>
 </div>
-<div class="ver">v10 · 12/02</div>
+<div class="ver">v11 · 12/02</div>
 <div class="toast" id="toast"></div>
 
 <section class="sheet" id="compose" aria-label="메모 쓰기">
   <div class="grip"></div>
   <textarea id="memoInput" placeholder="지금 떠오르는 생각을 적어보세요" maxlength="2000"></textarea>
+  <div class="picker" id="picker" aria-label="빛 색깔"></div>
   <div class="row">
     <button class="btn" id="cancelBtn">닫기</button>
     <span class="count" id="charCount"></span>
@@ -568,8 +577,12 @@ function pickCountryHome(orig, centers) {
 }
 
 /** 분석 결과로 실제 위치(위도/경도)와 지역을 정한다. */
-function placeMemo(analysis, state) {
+function placeMemo(analysis, state, pick) {
   let region = analysis.regionId ? state.regions.find(r => r.id === analysis.regionId) : null;
+  if (pick != null) {   // 직접 고른 색: 같은 색 지역이 있으면 거기에 합류, 없으면 그 색으로 새 지역
+    const same = state.regions.filter(r => r.colorIdx % PALETTE.length === pick);
+    region = same.length ? same[same.length - 1] : null;
+  }
   let pos, pending = false;
   if (region && region.merged) {
     // 이미 영토가 된 지역과 관련된 메모: 영토 안이 아니라 주변에 따로 놓고, 합치기를 누르면 날아가서 합쳐진다
@@ -591,7 +604,7 @@ function placeMemo(analysis, state) {
   if (!region) {
     newRegion = {
       id: 'r' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6),
-      colorIdx: nextColorIdx(state.regions), lat, lon, createdAt: Date.now(), merged: false,
+      colorIdx: pick != null ? pick : nextColorIdx(state.regions), lat, lon, createdAt: Date.now(), merged: false,
     };
     region = newRegion;
   }
@@ -1232,9 +1245,9 @@ function spawnBloom(vec, color) {                   // 개화: 은은하게 번�
 /* =========================================================================
    메모 추가
    ========================================================================= */
-async function addMemo(text) {
+async function addMemo(text, pick) {
   const analysis = await analyzeMemo(text, state.memos);
-  const place = placeMemo(analysis, state);
+  const place = placeMemo(analysis, state, pick);
   if (place.newRegion) state.regions.push(place.newRegion);
   const memo = {
     id: 'm' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6),
@@ -1283,8 +1296,23 @@ function openSheet(el) {
   document.body.classList.add('sheet-open');
   controls.autoRotate = false;
 }
+let pickedColor = null;   // null = AI가 정함
+const pickerEl = $('picker');
+pickerEl.innerHTML = '<button class="pk auto on" data-i="" title="AI가 정해요"></button>' +
+  PALETTE.map((p, i) => `<button class="pk" data-i="${i}" title="${p.name}" style="--c:${p.hex}"></button>`).join('') +
+  '<span class="pk-label" id="pkLabel">AI가 정해요</span>';
+function setPick(v) {
+  pickedColor = v;
+  pickerEl.querySelectorAll('.pk').forEach(b => b.classList.toggle('on', (b.dataset.i === '' ? null : +b.dataset.i) === v));
+  $('pkLabel').textContent = v == null ? 'AI가 정해요' : PALETTE[v].name;
+}
+pickerEl.addEventListener('click', e => {
+  const b = e.target.closest('.pk'); if (!b) return;
+  setPick(b.dataset.i === '' ? null : +b.dataset.i);
+});
 let editingId = null;
 function closeSheets(silent) {
+  document.body.classList.remove('editing-memo');
   if (editingId) { editingId = null; input.value = ''; saveBtn.textContent = '빛 켜기'; saveBtn.disabled = true; $('charCount').textContent = ''; }
   compose.classList.remove('on'); regionSheet.classList.remove('on'); notesPanel.classList.remove('on');
   selecting = false; sel.clear(); barMode = 'main'; notesPanel.classList.remove('selecting');
@@ -1315,8 +1343,9 @@ saveBtn.addEventListener('click', async () => {
     return;
   }
   input.value = ''; saveBtn.disabled = true; $('charCount').textContent = '';
+  const pick = pickedColor; setPick(null);
   closeSheets();
-  await addMemo(text);
+  await addMemo(text, pick);
 });
 input.addEventListener('keydown', e => {
   if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) saveBtn.click();
@@ -1512,7 +1541,7 @@ $('panelBar').addEventListener('click', e => {
 
 function startEdit(memo) {
   openSheet(compose);
-  editingId = memo.id;
+  editingId = memo.id; document.body.classList.add('editing-memo');
   input.value = memo.text;
   saveBtn.textContent = '저장'; saveBtn.disabled = false;
   $('charCount').textContent = input.value.length;
