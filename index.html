@@ -288,7 +288,7 @@
     </div>
   </div>
 </div>
-<div class="ver">v8 · 12/02</div>
+<div class="ver">v9 · 12/02</div>
 <div class="toast" id="toast"></div>
 
 <section class="sheet" id="compose" aria-label="메모 쓰기">
@@ -1308,6 +1308,13 @@ input.addEventListener('keydown', e => {
   if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) saveBtn.click();
 });
 document.addEventListener('keydown', e => { if (e.key === 'Escape') closeSheets(); });
+// 단축키: N 또는 + 로 메모 쓰기 열기 (한글 입력 상태의 ㅜ 포함)
+document.addEventListener('keydown', e => {
+  if (e.metaKey || e.ctrlKey || e.altKey || e.isComposing) return;
+  const el = document.activeElement, typing = el && (el.tagName === 'TEXTAREA' || el.tagName === 'INPUT');
+  if (typing || merging || document.body.classList.contains('sheet-open')) return;
+  if (['n', 'N', '+', '=', 'ㅜ'].includes(e.key)) { e.preventDefault(); $('addBtn').click(); }
+});
 
 function fmtDate(ts) {
   const d = new Date(ts);
