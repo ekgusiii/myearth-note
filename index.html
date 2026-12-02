@@ -120,6 +120,46 @@
     transition: opacity .3s linear; will-change: transform, opacity;
   }
 
+
+  /* notes button (top right) */
+  .notes-btn {
+    position: fixed; right: calc(14px + env(safe-area-inset-right, 0px)); top: calc(var(--safe-t) + 10px);
+    width: 40px; height: 40px; border-radius: 50%; border: 1px solid rgba(255,255,255,0.12);
+    background: rgba(255,255,255,0.05); color: var(--ink-dim);
+    -webkit-backdrop-filter: blur(14px); backdrop-filter: blur(14px);
+    display: grid; place-items: center; padding: 0; cursor: pointer; opacity: 0;
+    transition: opacity .6s ease, background .25s ease, color .25s ease;
+  }
+  body.ready .notes-btn { opacity: 1; }
+  .notes-btn:active { background: rgba(255,255,255,0.12); color: var(--ink); }
+  .notes-btn svg { width: 18px; height: 18px; }
+  body.sheet-open .notes-btn { opacity: 0; pointer-events: none; }
+
+  /* notes panel (slides in from right) */
+  .panel {
+    position: fixed; top: 0; right: 0; bottom: 0; width: min(86vw, 380px);
+    background: rgba(10, 13, 22, 0.58); border-left: 1px solid var(--glass-line);
+    -webkit-backdrop-filter: blur(26px) saturate(140%); backdrop-filter: blur(26px) saturate(140%);
+    padding: calc(var(--safe-t) + 18px) 0 var(--safe-b);
+    display: flex; flex-direction: column;
+    transform: translateX(105%); transition: transform .42s cubic-bezier(.2,.8,.2,1);
+    box-shadow: -10px 0 40px rgba(0,0,0,0.45);
+  }
+  .panel.on { transform: translateX(0); }
+  .panel-head { display: flex; align-items: baseline; justify-content: space-between; padding: 0 20px 14px; border-bottom: 1px solid var(--glass-line); }
+  .panel-title { font-size: 11px; letter-spacing: 0.32em; font-weight: 600; color: var(--ink-dim); }
+  .panel-count { font-size: 12px; color: rgba(205,218,240,0.38); font-variant-numeric: tabular-nums; }
+  .panel-close { border: 0; background: transparent; color: var(--ink-dim); font: inherit; font-size: 14px; padding: 4px 0 4px 14px; cursor: pointer; }
+  .panel-list { flex: 1; overflow-y: auto; -webkit-overflow-scrolling: touch; padding: 4px 0 24px; }
+  .note { display: block; width: 100%; text-align: left; border: 0; background: transparent; color: inherit; font: inherit;
+    padding: 15px 20px; border-bottom: 1px solid rgba(255,255,255,0.05); cursor: pointer; }
+  .note:active { background: rgba(255,255,255,0.05); }
+  .note p { margin: 0; font-size: 15px; line-height: 1.5; word-break: break-word;
+    display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+  .note .meta { display: flex; align-items: center; gap: 8px; margin-top: 8px; font-size: 11px; color: rgba(205,218,240,0.38); letter-spacing: 0.02em; }
+  .note .dot { width: 7px; height: 7px; box-shadow: 0 0 8px currentColor; }
+  .panel-empty { padding: 48px 20px; text-align: center; font-size: 13px; color: rgba(205,218,240,0.32); }
+
   .loading {
     position: fixed; inset: 0; display: grid; place-items: center; pointer-events: none;
     font-size: 10px; letter-spacing: 0.42em; color: rgba(205,218,240,0.35); transition: opacity 1s ease;
@@ -150,7 +190,19 @@
   <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>
 </button>
 
+<button class="notes-btn" id="notesBtn" aria-label="내 노트 보기">
+  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><path d="M5 7h14M5 12h14M5 17h9"/></svg>
+</button>
+
 <div class="scrim" id="scrim"></div>
+
+<aside class="panel" id="notes" aria-label="내 노트">
+  <div class="panel-head">
+    <span class="panel-title">NOTES</span>
+    <span><span class="panel-count" id="notesCount"></span><button class="panel-close" id="notesClose">닫기</button></span>
+  </div>
+  <div class="panel-list" id="notesList"></div>
+</aside>
 
 <section class="sheet" id="compose" aria-label="메모 쓰기">
   <div class="grip"></div>
@@ -918,7 +970,7 @@ async function addMemo(text) {
    UI
    ========================================================================= */
 const $ = id => document.getElementById(id);
-const scrim = $('scrim'), compose = $('compose'), regionSheet = $('region');
+const scrim = $('scrim'), compose = $('compose'), regionSheet = $('region'), notesPanel = $('notes');
 const input = $('memoInput'), saveBtn = $('saveBtn');
 
 function openSheet(el) {
@@ -928,7 +980,7 @@ function openSheet(el) {
   controls.autoRotate = false;
 }
 function closeSheets(silent) {
-  compose.classList.remove('on'); regionSheet.classList.remove('on');
+  compose.classList.remove('on'); regionSheet.classList.remove('on'); notesPanel.classList.remove('on');
   if (!silent) { scrim.classList.remove('on'); document.body.classList.remove('sheet-open'); input.blur(); resumeAutoAt = performance.now() + 4000; }
 }
 $('addBtn').addEventListener('click', () => {
@@ -983,6 +1035,34 @@ function showRegion(memo) {
   list.scrollTop = 0;
   openSheet(regionSheet);
 }
+
+
+/* --- 내 노트 목록 (오른쪽 위 버튼) --- */
+function renderNotes() {
+  const memos = [...state.memos].sort((a, b) => b.createdAt - a.createdAt);
+  $('notesCount').textContent = memos.length ? memos.length : '';
+  const list = $('notesList');
+  if (!memos.length) { list.innerHTML = '<div class="panel-empty">아직 켜진 빛이 없어요</div>'; return; }
+  list.innerHTML = memos.map(m => {
+    const r = regionById(m.regionId);
+    const hex = PALETTE[(r ? r.colorIdx : 0) % PALETTE.length].hex;
+    return `<button class="note" data-id="${m.id}">
+      <p>${escapeHtml(m.text)}</p>
+      <div class="meta"><span class="dot" style="background:${hex};color:${hex}"></span><span>${fmtDate(m.createdAt)}</span></div>
+    </button>`;
+  }).join('');
+}
+$('notesBtn').addEventListener('click', () => { renderNotes(); openSheet(notesPanel); $('notesList').scrollTop = 0; });
+$('notesClose').addEventListener('click', () => closeSheets());
+$('notesList').addEventListener('click', e => {
+  const el = e.target.closest('.note'); if (!el) return;
+  const memo = state.memos.find(m => m.id === el.dataset.id); if (!memo) return;
+  closeSheets();
+  const vec = latLonToVec3(memo.lat, memo.lon);
+  const color = colorOf(regionById(memo.regionId)?.colorIdx || 0);
+  flyTo(vec, { duration: 1400 });
+  setTimeout(() => spawnIgnite(vec, color), 1300);
+});
 
 /* --- 탭으로 빛 선택 (드래그와 구분) --- */
 const raycaster = new THREE.Raycaster();
