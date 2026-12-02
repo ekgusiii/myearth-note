@@ -160,6 +160,18 @@
   .note .dot { width: 7px; height: 7px; box-shadow: 0 0 8px currentColor; }
   .panel-empty { padding: 48px 20px; text-align: center; font-size: 13px; color: rgba(205,218,240,0.32); }
 
+  /* merge button (top left) */
+  .merge-btn {
+    position: fixed; left: calc(14px + env(safe-area-inset-left, 0px)); top: calc(var(--safe-t) + 10px);
+    height: 40px; padding: 0 16px; border-radius: 999px; border: 1px solid rgba(255,255,255,0.12);
+    background: rgba(255,255,255,0.05); color: var(--ink-dim); font: inherit; font-size: 13px; letter-spacing: 0.04em;
+    -webkit-backdrop-filter: blur(14px); backdrop-filter: blur(14px); cursor: pointer;
+    opacity: 0; pointer-events: none; transition: opacity .6s ease, background .25s ease, color .25s ease;
+  }
+  body.ready.can-merge .merge-btn { opacity: 1; pointer-events: auto; }
+  .merge-btn:active { background: rgba(255,255,255,0.12); color: var(--ink); }
+  body.sheet-open .merge-btn, body.merging .merge-btn, body.merging .add, body.merging .notes-btn { opacity: 0 !important; pointer-events: none !important; }
+
   .loading {
     position: fixed; inset: 0; display: grid; place-items: center; pointer-events: none;
     font-size: 10px; letter-spacing: 0.42em; color: rgba(205,218,240,0.35); transition: opacity 1s ease;
@@ -189,6 +201,8 @@
 <button class="add" id="addBtn" aria-label="메모 쓰기">
   <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>
 </button>
+
+<button class="merge-btn" id="mergeBtn" aria-label="같은 색끼리 하나의 영토로 합치기">합치기</button>
 
 <button class="notes-btn" id="notesBtn" aria-label="내 노트 보기">
   <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><path d="M5 7h14M5 12h14M5 17h9"/></svg>
@@ -236,7 +250,7 @@ import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
    ========================================================================= */
 const STORAGE_KEY = 'myearth.v1';
 const TEX_BASE = 'https://cdn.jsdelivr.net/gh/mrdoob/three.js@r160/examples/textures/planets/';
-const COUNTRY_THRESHOLD = 5;      // 메모 5개 이상이면 "국가"
+const SIM_T = 0.45;               // AI 임베딩 유사도가 이 값 이상이면 같은 주제(같은 색)
 const MAX_SHADER_LIGHTS = 120;    // 지표면 셰이더에 직접 그리는 최대 빛 개수
 const PALETTE = [                 // 청록, 블루, 퍼플, 핑크, 오렌지, 골드
   { name: '청록', hex: '#2fe3cf' },
@@ -245,6 +259,10 @@ const PALETTE = [                 // 청록, 블루, 퍼플, 핑크, 오렌지, 
   { name: '핑크', hex: '#ff5ea8' },
   { name: '오렌지', hex: '#ff8a3c' },
   { name: '골드', hex: '#ffcd52' },
+  { name: '라임', hex: '#9be564' },
+  { name: '스카이', hex: '#5fd0ff' },
+  { name: '레드', hex: '#ff5a5a' },
+  { name: '라벤더', hex: '#d6a8ff' },
 ];
 // 새 지역이 생겨날 후보 위치 (실제 도시 불빛이 있는 육지 좌표)
 const ANCHORS = [
@@ -330,20 +348,60 @@ function similarity(tokA, tokB) {
   return score;
 }
 
+/* --- AI (브라우저 안에서 도는 다국어 임베딩 모델. 서버·API 키 필요 없음) ---
+   모델을 못 불러오면 위의 단어 겹침 방식으로 자동 대체된다. */
+let embedder = null, aiState = 'loading', aiPct = 0;
+async function initAI() {
+  try {
+    const mod = await import('https://cdn.jsdelivr.net/npm/@huggingface/transformers@3');
+    mod.env.allowLocalModels = false;
+    embedder = await mod.pipeline('feature-extraction', 'Xenova/paraphrase-multilingual-MiniLM-L12-v2', {
+      dtype: 'q8',
+      progress_callback: p => {
+        if (p.status === 'progress' && p.file && p.file.endsWith('.onnx')) { aiPct = Math.round(p.progress || 0); updateHud(); }
+      },
+    });
+    aiState = 'ready';
+  } catch (e) { console.warn('AI 모델을 불러오지 못했어요. 단어 기반으로 분류합니다.', e); aiState = 'failed'; }
+  updateHud();
+  if (embedder) backfillEmbeddings();
+}
+async function embed(text) {
+  const out = await embedder(text.slice(0, 600), { pooling: 'mean', normalize: true });
+  return Array.from(out.data, v => Math.round(v * 1000) / 1000);
+}
+async function backfillEmbeddings() {
+  let changed = false;
+  for (const m of state.memos) {
+    if (m.emb) continue;
+    try { m.emb = await embed(m.text); changed = true; } catch (e) { /* 다음에 */ }
+  }
+  if (changed) saveState();
+}
+function dot(a, b) { let s = 0; for (let i = 0; i < a.length; i++) s += a[i] * b[i]; return s; }
+
+/** 두 메모가 같은 주제인지. ok: 같은 주제 여부, r: 순위 비교용 점수(0~1) */
+function related(a, b) {
+  if (a.emb && b.emb) { const c = dot(a.emb, b.emb); return { ok: c >= SIM_T, r: c }; }
+  const s = similarity(a.tokens, b.tokens);
+  return { ok: s >= 1, r: Math.min(0.99, 0.5 + 0.05 * s) };
+}
+
 /**
- * 메모 분석. 반환값:
- *  { tokens, nearMemoId | null }
- *  nearMemoId가 있으면 그 메모와 같은 지역, 근처에 배치된다. 없으면 새 지역이 생긴다.
- *  → AI로 교체 시: 임베딩/주제 분류 결과로 nearMemoId(또는 regionId)를 돌려주면 된다.
+ * 메모 분석. 반환값: { tokens, emb, regionId | null }
+ *  regionId가 있으면 그 지역(=색)에 속하고, 없으면 새 지역(새 색)이 생긴다.
  */
 async function analyzeMemo(text, memos) {
   const tokens = tokenize(text);
-  let best = null, bestScore = 0;
+  let emb = null;
+  if (embedder) { try { emb = await embed(text); } catch (e) { emb = null; } }
+  const cand = { tokens, emb };
+  let best = null, bestR = -1;
   for (const m of memos) {
-    const s = similarity(tokens, m.tokens);
-    if (s > bestScore || (s === bestScore && s > 0 && m.createdAt > best.createdAt)) { best = m; bestScore = s; }
+    const r = related(cand, m);
+    if (r.ok && r.r > bestR) { best = m; bestR = r.r; }
   }
-  return { tokens, nearMemoId: bestScore >= 1 ? best.id : null };
+  return { tokens, emb, regionId: best ? best.regionId : null };
 }
 
 /** 메모끼리의 연결(빛줄기). 각 메모마다 가장 비슷한 최대 3개와 연결. */
@@ -353,70 +411,66 @@ function computeLinks(memos) {
     const cands = [];
     for (const b of memos) {
       if (a === b) continue;
-      const s = similarity(a.tokens, b.tokens);
-      if (s >= 1) cands.push([b, s]);
+      const r = related(a, b);
+      if (r.ok) cands.push([b, r.r]);
     }
     cands.sort((x, y) => y[1] - x[1]);
-    for (const [b, s] of cands.slice(0, 3)) {
+    for (const [b] of cands.slice(0, 3)) {
       const key = a.id < b.id ? a.id + '|' + b.id : b.id + '|' + a.id;
-      if (!pairs.has(key)) pairs.set(key, { a: a.id < b.id ? a : b, b: a.id < b.id ? b : a, s });
+      if (!pairs.has(key)) pairs.set(key, { a: a.id < b.id ? a : b, b: a.id < b.id ? b : a });
     }
   }
   return [...pairs.values()];
 }
 
+function nextColorIdx(regions) {
+  const used = new Array(PALETTE.length).fill(0);
+  regions.forEach(r => used[r.colorIdx % PALETTE.length]++);
+  let best = 0;
+  for (let i = 1; i < used.length; i++) if (used[i] < used[best]) best = i;
+  return best;
+}
+
+/** 처음엔 위치를 비슷하게 모으지 않고 지구 위 여기저기에 흩뿌린다. */
+function scatterPos(state) {
+  const allVecs = state.memos.map(m => latLonToVec3(m.lat, m.lon));
+  if (!allVecs.length) return offsetOnSphere(latLonToVec3(ANCHORS[0][0], ANCHORS[0][1]), Math.random() * 0.01, Math.random() * Math.PI * 2);
+  for (let i = 0; i < 60; i++) {
+    let v;
+    if (i < 45) {
+      const [la, lo] = ANCHORS[Math.floor(Math.random() * ANCHORS.length)];
+      v = offsetOnSphere(latLonToVec3(la, lo), Math.random() * 0.07, Math.random() * Math.PI * 2);
+    } else v = latLonToVec3(-45 + Math.random() * 110, -180 + Math.random() * 360);
+    if (allVecs.every(o => angleBetween(o, v) > 0.05)) return v;
+  }
+  return latLonToVec3(-45 + Math.random() * 110, -180 + Math.random() * 360);
+}
+
 /** 분석 결과로 실제 위치(위도/경도)와 지역을 정한다. */
 function placeMemo(analysis, state) {
-  const allVecs = state.memos.map(m => latLonToVec3(m.lat, m.lon));
-  const isFree = (v, minAng) => allVecs.every(o => angleBetween(o, v) > minAng);
-
-  if (analysis.nearMemoId) {
-    const near = state.memos.find(m => m.id === analysis.nearMemoId);
-    const region = state.regions.find(r => r.id === near.regionId);
-    const base = latLonToVec3(near.lat, near.lon);
-    const regionCount = state.memos.filter(m => m.regionId === region.id).length;
-    const center = latLonToVec3(region.lat, region.lon);
-    let pos = null;
-    for (let i = 0; i < 24 && !pos; i++) {
-      const spread = 0.022 + Math.random() * 0.03 + i * 0.002;
-      let cand = offsetOnSphere(base, spread, Math.random() * Math.PI * 2);
-      // 지역 중심에서 너무 멀어지지 않게 살짝 당긴다
-      const maxR = 0.05 + Math.sqrt(regionCount) * 0.03;
-      if (angleBetween(cand, center) > maxR) cand = cand.lerp(center, 0.35).normalize();
-      if (isFree(cand, 0.016)) pos = cand;
+  let region = analysis.regionId ? state.regions.find(r => r.id === analysis.regionId) : null;
+  let pos;
+  if (region && region.merged) {
+    // 이미 하나의 영토가 된 지역: 그 영토 안에 자리 잡는다
+    const home = latLonToVec3(region.lat, region.lon);
+    const count = state.memos.filter(m => m.regionId === region.id).length;
+    const allVecs = state.memos.map(m => latLonToVec3(m.lat, m.lon));
+    for (let i = 0; i < 30 && !pos; i++) {
+      const c = offsetOnSphere(home, 0.012 + Math.random() * (0.03 + Math.sqrt(count) * 0.012), Math.random() * Math.PI * 2);
+      if (allVecs.every(o => angleBetween(o, c) > 0.015)) pos = c;
     }
-    if (!pos) pos = offsetOnSphere(base, 0.03, Math.random() * Math.PI * 2);
-    const [lat, lon] = vec3ToLatLon(pos);
-    return { lat, lon, regionId: region.id, newRegion: null };
-  }
-
-  // 새 지역: 기존 지역과 적당히 떨어진 육지 앵커 중, 이미 있는 문명과 가장 가까운 곳부터 채워 나간다
-  const regionVecs = state.regions.map(r => latLonToVec3(r.lat, r.lon));
-  const minDistTo = v => regionVecs.length ? Math.min(...regionVecs.map(o => angleBetween(o, v))) : Infinity;
-  const candidates = ANCHORS.map(([la, lo]) => {
-    const v = latLonToVec3(la, lo);
-    return { v, d: minDistTo(v) };
-  }).filter(c => c.d > 0.14);
-  let anchor;
-  if (!regionVecs.length) anchor = candidates[0].v;               // 첫 빛은 한반도 근처
-  else if (candidates.length) {
-    candidates.sort((a, b) => a.d - b.d);
-    anchor = candidates[Math.floor(Math.random() * Math.min(3, candidates.length))].v;
-  } else {
-    // 앵커를 다 쓰면 임의의 위치
-    for (let i = 0; i < 200; i++) {
-      const v = latLonToVec3(-45 + Math.random() * 110, -180 + Math.random() * 360);
-      if (minDistTo(v) > 0.12 || i === 199) { anchor = v; break; }
-    }
-  }
-  const pos = offsetOnSphere(anchor, Math.random() * 0.012, Math.random() * Math.PI * 2);
+    pos = pos || offsetOnSphere(home, 0.04, Math.random() * Math.PI * 2);
+  } else pos = scatterPos(state);
   const [lat, lon] = vec3ToLatLon(pos);
-  const region = {
-    id: 'r' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6),
-    colorIdx: state.regions.length % PALETTE.length,
-    lat, lon, createdAt: Date.now(),
-  };
-  return { lat, lon, regionId: region.id, newRegion: region };
+  let newRegion = null;
+  if (!region) {
+    newRegion = {
+      id: 'r' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6),
+      colorIdx: nextColorIdx(state.regions), lat, lon, createdAt: Date.now(), merged: false,
+    };
+    region = newRegion;
+  }
+  return { lat, lon, regionId: region.id, newRegion };
 }
 
 /* =========================================================================
@@ -772,7 +826,7 @@ function rebuildWorld() {
     const r = regionById(m.regionId);
     const vec = latLonToVec3(m.lat, m.lon);
     const color = colorOf(r ? r.colorIdx : 0);
-    const isCountry = (stats.get(m.regionId)?.memos.length || 0) >= COUNTRY_THRESHOLD;
+    const isCountry = !!r?.merged;
     const quad = surfaceQuad(glowTex, isCountry ? 0.085 : 0.07, color, 0.85);
     placeOnSurface(quad, vec, 0.004);
     lightsGroup.add(quad);
@@ -781,7 +835,7 @@ function rebuildWorld() {
 
   // 국가
   for (const { region, memos } of stats.values()) {
-    if (memos.length < COUNTRY_THRESHOLD) continue;
+    if (!region.merged) continue;
     const c = new THREE.Vector3();
     memos.forEach(m => c.add(latLonToVec3(m.lat, m.lon)));
     c.normalize();
@@ -874,9 +928,14 @@ function updateShaderLights(now) {
 
 function updateHud(stats = regionStats()) {
   const n = state.memos.length;
-  const countries = [...stats.values()].filter(s => s.memos.length >= COUNTRY_THRESHOLD).length;
-  document.getElementById('stats').textContent = n ? `빛 ${n}` + (countries ? `  ·  국가 ${countries}` : '') : '';
+  const countries = [...stats.values()].filter(s => s.region.merged).length;
+  let t = n ? `빛 ${n}` + (countries ? `  ·  국가 ${countries}` : '') : '';
+  if (aiState === 'loading' && aiPct > 0 && aiPct < 100) t += (t ? '  ·  ' : '') + `AI 준비 중 ${aiPct}%`;
+  document.getElementById('stats').textContent = t;
   document.body.classList.toggle('empty', n === 0);
+  const mergeable = [...stats.values()].filter(s => !s.region.merged && s.memos.length >= 2).length;
+  document.body.classList.toggle('can-merge', mergeable > 0);
+  document.getElementById('mergeBtn').textContent = mergeable ? `합치기 · ${mergeable}` : '합치기';
 }
 
 /* =========================================================================
@@ -890,9 +949,11 @@ function flyTo(vec, { duration = 1600, distance } = {}) {
   const toDist = distance ?? THREE.MathUtils.clamp(fromDist * 0.9, fitDistance() * 0.72, fitDistance() * 1.1);
   // 위치를 화면 중앙보다 약간 위로 보이게 하려 위도 방향으로 조금 내린 시점
   const toDir = vec.clone().normalize();
-  flight = { fromDir, toDir, fromDist, toDist, start: performance.now(), duration };
-  controls.autoRotate = false;
-  controls.enabled = false;
+  return new Promise(res => {
+    flight = { fromDir, toDir, fromDist, toDist, start: performance.now(), duration, res };
+    controls.autoRotate = false;
+    controls.enabled = false;
+  });
 }
 function stepFlight(now) {
   if (!flight) return;
@@ -903,10 +964,12 @@ function stepFlight(now) {
   camera.position.copy(dir.multiplyScalar(dist));
   camera.lookAt(0, 0, 0);
   if (t >= 1) {
+    const done = flight.res;
     flight = null;
     controls.enabled = true;
     controls.update();
     resumeAutoAt = now + 6000;
+    done && done();
   }
 }
 
@@ -948,7 +1011,7 @@ async function addMemo(text) {
   if (place.newRegion) state.regions.push(place.newRegion);
   const memo = {
     id: 'm' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6),
-    text, tokens: analysis.tokens, createdAt: Date.now(),
+    text, tokens: analysis.tokens, emb: analysis.emb, createdAt: Date.now(),
     lat: place.lat, lon: place.lon, regionId: place.regionId,
   };
   state.memos.push(memo);
@@ -1017,12 +1080,12 @@ function showRegion(memo) {
   const region = regionById(memo.regionId);
   const memos = state.memos.filter(m => m.regionId === region.id).sort((a, b) => b.createdAt - a.createdAt);
   const pal = PALETTE[region.colorIdx % PALETTE.length];
-  const isCountry = memos.length >= COUNTRY_THRESHOLD;
+  const isCountry = !!region.merged;
   const name = regionName(memos);
   $('regionDot').style.background = pal.hex;
   $('regionDot').style.boxShadow = `0 0 12px ${pal.hex}`;
   $('regionTitle').textContent = name ? name : `${pal.name} 지역`;
-  $('regionSub').textContent = `빛 ${memos.length}개` + (isCountry ? '' : `  ·  ${COUNTRY_THRESHOLD - memos.length}개 더 모이면 국가가 됩니다`);
+  $('regionSub').textContent = `빛 ${memos.length}개` + (isCountry ? '' : memos.length >= 2 ? '  ·  합치기를 누르면 하나의 영토가 돼요' : '');
   $('regionBadge').style.display = isCountry ? '' : 'none';
   $('regionBadge').style.color = pal.hex;
   const list = $('regionList');
@@ -1063,6 +1126,69 @@ $('notesList').addEventListener('click', e => {
   flyTo(vec, { duration: 1400 });
   setTimeout(() => spawnIgnite(vec, color), 1300);
 });
+
+/* =========================================================================
+   합치기: 같은 색(같은 주제) 빛들이 한 곳으로 모여 하나의 영토(국가)가 된다
+   ========================================================================= */
+let merging = false;
+let mergeAnim = null;
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+function stepMerge(now) {
+  if (!mergeAnim) return;
+  const t = Math.min(1, (now - mergeAnim.start) / mergeAnim.duration);
+  const e = t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2;
+  for (const it of mergeAnim.items) {
+    if (!it.entry) continue;
+    const v = slerp(it.from, it.to, e);
+    it.entry.vec.copy(v);
+    placeOnSurface(it.entry.quad, v, 0.004);
+  }
+  updateShaderLights(now);
+  if (t >= 1) { const a = mergeAnim; mergeAnim = null; a.res(); }
+}
+async function runMerge() {
+  if (merging) return;
+  const todo = [...regionStats().values()].filter(s => !s.region.merged && s.memos.length >= 2)
+    .sort((a, b) => b.memos.length - a.memos.length);
+  if (!todo.length) return;
+  merging = true;
+  closeSheets();
+  document.body.classList.add('merging');
+  controls.autoRotate = false;
+  for (const { region, memos } of todo) {
+    const home = latLonToVec3(region.lat, region.lon);
+    await flyTo(home, { duration: 1000, distance: fitDistance() * 0.8 });
+    const homeMemo = memos.reduce((b, m) =>
+      angleBetween(latLonToVec3(m.lat, m.lon), home) < angleBetween(latLonToVec3(b.lat, b.lon), home) ? m : b, memos[0]);
+    const placed = [latLonToVec3(homeMemo.lat, homeMemo.lon)];
+    const spread = 0.03 + Math.sqrt(memos.length) * 0.012;
+    const items = [];
+    for (const m of memos) {
+      if (m === homeMemo) continue;
+      let to = null;
+      for (let i = 0; i < 30 && !to; i++) {
+        const c = offsetOnSphere(home, 0.012 + Math.random() * spread, Math.random() * Math.PI * 2);
+        if (placed.every(p => angleBetween(p, c) > 0.015)) to = c;
+      }
+      to = to || offsetOnSphere(home, spread, Math.random() * Math.PI * 2);
+      placed.push(to);
+      items.push({ memo: m, from: latLonToVec3(m.lat, m.lon), to, entry: lightEntries.find(e => e.memo === m) });
+    }
+    linkGroup.visible = false;
+    await new Promise(res => { mergeAnim = { items, start: performance.now(), duration: 2400, res }; });
+    for (const it of items) { const [la, lo] = vec3ToLatLon(it.to); it.memo.lat = la; it.memo.lon = lo; }
+    region.merged = true;
+    saveState();
+    rebuildWorld();
+    linkGroup.visible = true;
+    spawnIgnite(home, colorOf(region.colorIdx));
+    await sleep(1000);
+  }
+  merging = false;
+  document.body.classList.remove('merging');
+  resumeAutoAt = performance.now() + 3000;
+}
+$('mergeBtn').addEventListener('click', runMerge);
 
 /* --- 탭으로 빛 선택 (드래그와 구분) --- */
 const raycaster = new THREE.Raycaster();
@@ -1128,8 +1254,9 @@ function frame(now) {
   const dt = Math.min(clock.getDelta(), 0.05);
 
   stepFlight(now);
+  stepMerge(now);
   if (!flight) {
-    if (!controls.autoRotate && now > resumeAutoAt && !document.body.classList.contains('sheet-open')) controls.autoRotate = true;
+    if (!controls.autoRotate && !merging && now > resumeAutoAt && !document.body.classList.contains('sheet-open')) controls.autoRotate = true;
     controls.update();
   }
   // 줌 정도에 맞춰 회전 감도 조절
@@ -1176,11 +1303,13 @@ Promise.all([
   if (cloud) cloudMat.uniforms.map.value = cloud;
   document.body.classList.add('ready');
 });
+// AI 모델은 화면이 뜬 뒤에 조용히 불러온다
+setTimeout(initAI, 1200);
 // 텍스처가 느려도 UI는 열어준다
 setTimeout(() => document.body.classList.add('ready'), 4000);
 
 // 디버그/확장용
-window.MYEARTH = { scene, earth, clouds, atmo, renderer, camera, state, analyzeMemo, placeMemo, tokenize, similarity, addMemo };
+window.MYEARTH = { scene, earth, clouds, atmo, renderer, camera, state, analyzeMemo, placeMemo, tokenize, similarity, addMemo, runMerge, related };
 </script>
 </body>
 </html>
