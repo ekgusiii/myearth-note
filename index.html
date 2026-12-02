@@ -149,7 +149,43 @@
   .panel-head { display: flex; align-items: baseline; justify-content: space-between; padding: 0 20px 14px; border-bottom: 1px solid var(--glass-line); }
   .panel-title { font-size: 11px; letter-spacing: 0.32em; font-weight: 600; color: var(--ink-dim); }
   .panel-count { font-size: 12px; color: rgba(205,218,240,0.38); font-variant-numeric: tabular-nums; }
-  .panel-close { border: 0; background: transparent; color: var(--ink-dim); font: inherit; font-size: 14px; padding: 4px 0 4px 14px; cursor: pointer; }
+  .panel-actions { display: flex; align-items: baseline; }
+  .panel-btn { border: 0; background: transparent; color: var(--ink-dim); font: inherit; font-size: 14px; padding: 4px 0 4px 14px; cursor: pointer; }
+  .panel .only-sel { display: none; }
+  .panel.selecting .only-sel { display: inline; }
+  .panel.selecting .only-normal { display: none; }
+  .panel.selecting .panel-count { display: none; }
+  .panel.selecting .panel-title { color: var(--ink); letter-spacing: 0.04em; font-size: 13px; }
+  .note { position: relative; -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; }
+  .panel.selecting .note { padding-left: 52px; }
+  .note .check {
+    display: none; position: absolute; left: 20px; top: 17px; width: 20px; height: 20px; border-radius: 50%;
+    border: 1.5px solid rgba(255,255,255,0.28); align-items: center; justify-content: center;
+  }
+  .panel.selecting .note .check { display: flex; }
+  .note.picked { background: rgba(255,255,255,0.05); }
+  .note.picked .check { background: rgba(225,238,255,0.92); border-color: transparent; }
+  .note .check svg { width: 12px; height: 12px; opacity: 0; color: #061018; }
+  .note.picked .check svg { opacity: 1; }
+  .panel-bar { display: none; border-top: 1px solid var(--glass-line); padding: 12px 16px 14px; background: rgba(8,10,18,0.5); }
+  .panel.selecting .panel-bar { display: block; }
+  .bar-btns { display: flex; gap: 8px; }
+  .bar-btn { flex: 1; border: 1px solid rgba(255,255,255,0.12); background: rgba(255,255,255,0.05); color: var(--ink); font: inherit; font-size: 14px;
+    padding: 11px 0; border-radius: 12px; cursor: pointer; }
+  .bar-btn:disabled { opacity: 0.3; }
+  .bar-btn.danger { color: #ff8a8a; }
+  .bar-btn.solid { background: rgba(225,238,255,0.92); color: #061018; border-color: transparent; font-weight: 600; }
+  .bar-msg { font-size: 14px; text-align: center; margin: 2px 0 12px; color: var(--ink); }
+  .bar-sub { font-size: 11px; letter-spacing: 0.12em; color: var(--ink-dim); margin: 0 2px 10px; }
+  .chips { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 12px; max-height: 30vh; overflow-y: auto; }
+  .chip { display: inline-flex; align-items: center; gap: 8px; border: 1px solid rgba(255,255,255,0.12); background: rgba(255,255,255,0.05);
+    color: var(--ink); font: inherit; font-size: 13px; padding: 8px 12px; border-radius: 999px; cursor: pointer; }
+  .chip .dot { width: 8px; height: 8px; box-shadow: 0 0 8px currentColor; }
+  .chip small { color: var(--ink-dim); font-size: 11px; }
+  .toast { position: fixed; left: 50%; bottom: calc(var(--safe-b) + 96px); transform: translateX(-50%) translateY(8px); opacity: 0; pointer-events: none;
+    background: rgba(20,24,36,0.82); border: 1px solid var(--glass-line); color: var(--ink); font-size: 13px; padding: 10px 16px; border-radius: 999px;
+    -webkit-backdrop-filter: blur(14px); backdrop-filter: blur(14px); transition: opacity .3s ease, transform .3s ease; z-index: 5; white-space: nowrap; }
+  .toast.on { opacity: 1; transform: translateX(-50%) translateY(0); }
   .panel-list { flex: 1; overflow-y: auto; -webkit-overflow-scrolling: touch; padding: 4px 0 24px; }
   .note { display: block; width: 100%; text-align: left; border: 0; background: transparent; color: inherit; font: inherit;
     padding: 15px 20px; border-bottom: 1px solid rgba(255,255,255,0.05); cursor: pointer; }
@@ -212,11 +248,19 @@
 
 <aside class="panel" id="notes" aria-label="내 노트">
   <div class="panel-head">
-    <span class="panel-title">NOTES</span>
-    <span><span class="panel-count" id="notesCount"></span><button class="panel-close" id="notesClose">닫기</button></span>
+    <span class="panel-title" id="panelTitle">NOTES</span>
+    <span class="panel-actions">
+      <span class="panel-count" id="notesCount"></span>
+      <button class="panel-btn only-normal" id="selBtn">선택</button>
+      <button class="panel-btn only-sel" id="selAll">전체</button>
+      <button class="panel-btn only-sel" id="selCancel">취소</button>
+      <button class="panel-btn only-normal" id="notesClose">닫기</button>
+    </span>
   </div>
   <div class="panel-list" id="notesList"></div>
+  <div class="panel-bar" id="panelBar"></div>
 </aside>
+<div class="toast" id="toast"></div>
 
 <section class="sheet" id="compose" aria-label="메모 쓰기">
   <div class="grip"></div>
@@ -1036,6 +1080,8 @@ const $ = id => document.getElementById(id);
 const scrim = $('scrim'), compose = $('compose'), regionSheet = $('region'), notesPanel = $('notes');
 const input = $('memoInput'), saveBtn = $('saveBtn');
 
+let selecting = false, barMode = 'main';
+const sel = new Set();
 function openSheet(el) {
   closeSheets(true);
   el.classList.add('on'); scrim.classList.add('on');
@@ -1044,6 +1090,7 @@ function openSheet(el) {
 }
 function closeSheets(silent) {
   compose.classList.remove('on'); regionSheet.classList.remove('on'); notesPanel.classList.remove('on');
+  selecting = false; sel.clear(); barMode = 'main'; notesPanel.classList.remove('selecting');
   if (!silent) { scrim.classList.remove('on'); document.body.classList.remove('sheet-open'); input.blur(); resumeAutoAt = performance.now() + 4000; }
 }
 $('addBtn').addEventListener('click', () => {
@@ -1100,26 +1147,155 @@ function showRegion(memo) {
 }
 
 
-/* --- 내 노트 목록 (오른쪽 위 버튼) --- */
+/* --- 내 노트 목록 (오른쪽 위 버튼) + 선택 / 이동 / 공유 / 삭제 --- */
+const CHECK_SVG = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg>';
+let toastTimer = null;
+function toast(msg) {
+  const el = $('toast'); el.textContent = msg; el.classList.add('on');
+  clearTimeout(toastTimer); toastTimer = setTimeout(() => el.classList.remove('on'), 1900);
+}
+function sortedMemos() { return [...state.memos].sort((a, b) => b.createdAt - a.createdAt); }
+
 function renderNotes() {
-  const memos = [...state.memos].sort((a, b) => b.createdAt - a.createdAt);
+  const memos = sortedMemos();
+  for (const id of [...sel]) if (!state.memos.some(m => m.id === id)) sel.delete(id);
   $('notesCount').textContent = memos.length ? memos.length : '';
+  $('panelTitle').textContent = selecting ? `${sel.size}개 선택` : 'NOTES';
+  notesPanel.classList.toggle('selecting', selecting);
   const list = $('notesList');
-  if (!memos.length) { list.innerHTML = '<div class="panel-empty">아직 켜진 빛이 없어요</div>'; return; }
+  const top = list.scrollTop;
+  if (!memos.length) { list.innerHTML = '<div class="panel-empty">아직 켜진 빛이 없어요</div>'; renderBar(); return; }
   list.innerHTML = memos.map(m => {
     const r = regionById(m.regionId);
     const hex = PALETTE[(r ? r.colorIdx : 0) % PALETTE.length].hex;
-    return `<button class="note" data-id="${m.id}">
+    return `<button class="note${sel.has(m.id) ? ' picked' : ''}" data-id="${m.id}">
+      <span class="check">${CHECK_SVG}</span>
       <p>${escapeHtml(m.text)}</p>
       <div class="meta"><span class="dot" style="background:${hex};color:${hex}"></span><span>${fmtDate(m.createdAt)}</span></div>
     </button>`;
   }).join('');
+  list.scrollTop = top;
+  renderBar();
 }
-$('notesBtn').addEventListener('click', () => { renderNotes(); openSheet(notesPanel); $('notesList').scrollTop = 0; });
+
+function renderBar() {
+  const bar = $('panelBar');
+  const n = sel.size;
+  if (barMode === 'delete') {
+    bar.innerHTML = `<div class="bar-msg">${n}개의 빛을 지울까요? 되돌릴 수 없어요</div>
+      <div class="bar-btns"><button class="bar-btn" data-act="back">취소</button><button class="bar-btn solid danger" data-act="delete-yes">삭제</button></div>`;
+  } else if (barMode === 'move') {
+    const stats = regionStats();
+    const chips = [...stats.values()].filter(s => s.memos.length).map(({ region, memos }) => {
+      const pal = PALETTE[region.colorIdx % PALETTE.length];
+      return `<button class="chip" data-act="move-to" data-region="${region.id}"><span class="dot" style="background:${pal.hex};color:${pal.hex}"></span>${escapeHtml(regionName(memos) || pal.name)}<small>${memos.length}${region.merged ? ' · 국가' : ''}</small></button>`;
+    }).join('');
+    bar.innerHTML = `<div class="bar-sub">어느 색으로 옮길까요</div>
+      <div class="chips">${chips}<button class="chip" data-act="move-new">＋ 새 색으로</button></div>
+      <div class="bar-btns"><button class="bar-btn" data-act="back">취소</button></div>`;
+  } else {
+    const off = n ? '' : ' disabled';
+    bar.innerHTML = `<div class="bar-btns">
+      <button class="bar-btn" data-act="move"${off}>이동</button>
+      <button class="bar-btn" data-act="share"${off}>공유</button>
+      <button class="bar-btn danger" data-act="delete"${off}>삭제</button></div>`;
+  }
+}
+
+function enterSelect(id) {
+  selecting = true; barMode = 'main'; sel.clear();
+  if (id) sel.add(id);
+  renderNotes();
+}
+function exitSelect() { selecting = false; barMode = 'main'; sel.clear(); renderNotes(); }
+
+function cleanupRegions() {
+  state.regions = state.regions.filter(r => state.memos.some(m => m.regionId === r.id));
+}
+function deleteSelected() {
+  const n = sel.size;
+  state.memos = state.memos.filter(m => !sel.has(m.id));
+  cleanupRegions(); saveState(); rebuildWorld(); exitSelect();
+  toast(`${n}개를 지웠어요`);
+}
+function moveSelected(regionId) {
+  const moving = state.memos.filter(m => sel.has(m.id));
+  if (!moving.length) return;
+  let target = regionId ? regionById(regionId) : null;
+  if (!target) {
+    const first = moving[0];
+    target = { id: 'r' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6), colorIdx: nextColorIdx(state.regions), lat: first.lat, lon: first.lon, createdAt: Date.now(), merged: false };
+    state.regions.push(target);
+  }
+  if (target.merged) {
+    const home = latLonToVec3(target.lat, target.lon);
+    const taken = state.memos.filter(m => !sel.has(m.id)).map(m => latLonToVec3(m.lat, m.lon));
+    for (const m of moving) {
+      let pos = null;
+      for (let i = 0; i < 30 && !pos; i++) {
+        const c = offsetOnSphere(home, 0.012 + Math.random() * (0.04 + Math.sqrt(taken.length) * 0.01), Math.random() * Math.PI * 2);
+        if (taken.every(o => angleBetween(o, c) > 0.015)) pos = c;
+      }
+      pos = pos || offsetOnSphere(home, 0.05, Math.random() * Math.PI * 2);
+      const [la, lo] = vec3ToLatLon(pos); m.lat = la; m.lon = lo; taken.push(pos);
+    }
+  }
+  moving.forEach(m => { m.regionId = target.id; });
+  const n = moving.length;
+  cleanupRegions(); saveState(); rebuildWorld(); exitSelect();
+  toast(`${n}개를 옮겼어요`);
+}
+async function shareSelected() {
+  const text = state.memos.filter(m => sel.has(m.id)).sort((a, b) => b.createdAt - a.createdAt).map(m => m.text).join('\n\n');
+  if (!text) return;
+  if (navigator.share) {
+    try { await navigator.share({ text }); return; } catch (e) { if (e && e.name === 'AbortError') return; }
+  }
+  try { await navigator.clipboard.writeText(text); toast('복사했어요'); } catch (e) { toast('공유할 수 없었어요'); }
+}
+
+$('notesBtn').addEventListener('click', () => { selecting = false; sel.clear(); barMode = 'main'; renderNotes(); openSheet(notesPanel); $('notesList').scrollTop = 0; });
 $('notesClose').addEventListener('click', () => closeSheets());
-$('notesList').addEventListener('click', e => {
+$('selBtn').addEventListener('click', () => enterSelect());
+$('selCancel').addEventListener('click', exitSelect);
+$('selAll').addEventListener('click', () => {
+  if (sel.size === state.memos.length) sel.clear(); else state.memos.forEach(m => sel.add(m.id));
+  barMode = 'main'; renderNotes();
+});
+$('panelBar').addEventListener('click', e => {
+  const b = e.target.closest('[data-act]'); if (!b || b.disabled) return;
+  const act = b.dataset.act;
+  if (act === 'move') { barMode = 'move'; renderBar(); }
+  else if (act === 'delete') { barMode = 'delete'; renderBar(); }
+  else if (act === 'back') { barMode = 'main'; renderBar(); }
+  else if (act === 'delete-yes') deleteSelected();
+  else if (act === 'move-to') moveSelected(b.dataset.region);
+  else if (act === 'move-new') moveSelected(null);
+  else if (act === 'share') shareSelected();
+});
+
+// 노트 누르기: 선택 모드면 체크, 아니면 그 빛으로 이동. 길게 누르면 선택 모드 시작.
+let pressTimer = null, pressStart = null, longFired = false;
+const notesList = $('notesList');
+notesList.addEventListener('pointerdown', e => {
   const el = e.target.closest('.note'); if (!el) return;
+  longFired = false; pressStart = { x: e.clientX, y: e.clientY };
+  clearTimeout(pressTimer);
+  if (!selecting) pressTimer = setTimeout(() => { longFired = true; enterSelect(el.dataset.id); if (navigator.vibrate) navigator.vibrate(8); }, 520);
+});
+notesList.addEventListener('pointermove', e => {
+  if (pressStart && Math.hypot(e.clientX - pressStart.x, e.clientY - pressStart.y) > 8) { clearTimeout(pressTimer); pressStart = null; }
+});
+['pointerup', 'pointercancel', 'pointerleave'].forEach(t => notesList.addEventListener(t, () => clearTimeout(pressTimer)));
+notesList.addEventListener('contextmenu', e => { if (e.target.closest('.note')) e.preventDefault(); });
+notesList.addEventListener('click', e => {
+  const el = e.target.closest('.note'); if (!el) return;
+  if (longFired) { longFired = false; return; }
   const memo = state.memos.find(m => m.id === el.dataset.id); if (!memo) return;
+  if (selecting) {
+    if (sel.has(memo.id)) sel.delete(memo.id); else sel.add(memo.id);
+    barMode = 'main'; renderNotes(); return;
+  }
   closeSheets();
   const vec = latLonToVec3(memo.lat, memo.lon);
   const color = colorOf(regionById(memo.regionId)?.colorIdx || 0);
