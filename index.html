@@ -82,12 +82,17 @@
     padding: 4px 2px;
   }
   #compose textarea::placeholder { color: rgba(205,218,240,0.32); }
-  .picker { position: relative; display: flex; align-items: center; gap: 10px; margin-top: 8px; }
-  body.editing-memo .picker { display: none; }
+  .picker { position: relative; display: flex; align-items: center; gap: 10px; }
+  body.editing-memo .picker { visibility: hidden; }
+  .right { display: flex; align-items: center; gap: 12px; margin-left: auto; }
+  .x-btn { position: absolute; right: 10px; top: 8px; width: 36px; height: 36px; border: 0; background: transparent;
+    color: rgba(205,218,240,.45); font-size: 22px; line-height: 1; cursor: pointer; border-radius: 50%; }
+  .x-btn:hover { color: rgba(205,218,240,.8); background: rgba(255,255,255,.05); }
   .pk-orb.auto, .pc.auto i { background: conic-gradient(#ff5ea8, #ffcd52, #9be564, #2fe3cf, #4f8cff, #9d72ff, #ff5ea8); }
-  .pk-orb { width: 30px; height: 30px; border-radius: 50%; border: 0; padding: 0; cursor: pointer; flex: none;
+  .pk-orb { width: 30px; height: 30px; position: relative; border-radius: 50%; border: 0; padding: 0; cursor: pointer; flex: none;
     background: var(--c); box-shadow: 0 0 0 3px rgba(255,255,255,.08), 0 0 16px var(--g, rgba(255,255,255,.18));
     transition: box-shadow .3s ease, transform .2s ease; }
+  .pk-orb::after { content: ''; position: absolute; inset: -8px; }
   .pk-orb:active { transform: scale(.92); }
   .pk-orb.bump { animation: pkbump .4s ease; }
   @keyframes pkbump { 40% { transform: scale(1.25); } }
@@ -314,17 +319,16 @@
     </div>
   </div>
 </div>
-<div class="ver">v13 · 12/02</div>
+<div class="ver">v14 · 12/02</div>
 <div class="toast" id="toast"></div>
 
 <section class="sheet" id="compose" aria-label="메모 쓰기">
   <div class="grip"></div>
   <textarea id="memoInput" placeholder="지금 떠오르는 생각을 적어보세요" maxlength="2000"></textarea>
-  <div class="picker" id="picker" aria-label="빛 색깔"></div>
+  <button class="x-btn" id="cancelBtn" aria-label="닫기">×</button>
   <div class="row">
-    <button class="btn" id="cancelBtn">닫기</button>
-    <span class="count" id="charCount"></span>
-    <button class="btn primary" id="saveBtn" disabled>빛 켜기</button>
+    <div class="picker" id="picker" aria-label="빛 색깔"></div>
+    <div class="right"><span class="count" id="charCount"></span><button class="btn primary" id="saveBtn" disabled>빛 켜기</button></div>
   </div>
 </section>
 
@@ -1336,7 +1340,7 @@ function openSheet(el) {
 }
 let pickedColor = null;   // null = AI가 정함
 const pickerEl = $('picker');
-pickerEl.innerHTML = '<button class="pk-orb auto" id="pkOrb" aria-label="색 고르기"></button><span class="pk-label" id="pkLabel">AI가 정해요</span>' +
+pickerEl.innerHTML = '<button class="pk-orb auto" id="pkOrb" aria-label="색 고르기"></button><span class="pk-label" id="pkLabel"></span>' +
   '<div class="pk-pop">' +
   '<button class="pc auto on" data-i=""><i></i><span>AI</span></button>' +
   PALETTE.map((p, i) => `<button class="pc" data-i="${i}" style="--c:${p.hex}"><i></i><span>${p.name}</span></button>`).join('') +
@@ -1346,7 +1350,7 @@ pkOrb.style.setProperty('--c', 'transparent');
 function setPick(v) {
   pickedColor = v;
   pickerEl.querySelectorAll('.pc').forEach(b => b.classList.toggle('on', (b.dataset.i === '' ? null : +b.dataset.i) === v));
-  $('pkLabel').textContent = v == null ? 'AI가 정해요' : PALETTE[v].name;
+  $('pkLabel').textContent = v == null ? '' : PALETTE[v].name;
   pkOrb.classList.toggle('auto', v == null);
   if (v == null) { pkOrb.style.removeProperty('background'); pkOrb.style.removeProperty('--g'); }
   else { pkOrb.style.background = PALETTE[v].hex; pkOrb.style.setProperty('--g', PALETTE[v].hex); }
