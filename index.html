@@ -188,6 +188,9 @@
   .io-title { font-size: 15px; font-weight: 600; margin-bottom: 6px; }
   .io-desc { margin: 0 0 12px; font-size: 13px; line-height: 1.55; color: var(--ink-dim); }
   .io-box textarea { width: 100%; height: 130px; resize: none; border-radius: 12px; border: 1px solid var(--glass-line); background: rgba(255,255,255,.04); color: var(--ink); font: 12px/1.4 ui-monospace, Menlo, monospace; padding: 10px; word-break: break-all; }
+  .sync { margin: 0 0 14px; padding: 12px; border-radius: 12px; background: rgba(255,255,255,.04); border: 1px solid var(--glass-line); }
+  .sync-state { font-size: 13px; line-height: 1.55; color: var(--ink-dim); margin-bottom: 10px; word-break: break-all; }
+  .sync .io-btn { width: 100%; }
   .io-row { display: flex; gap: 8px; margin-top: 12px; }
   .io-btn { flex: 1; border: 0; border-radius: 999px; padding: 11px 0; font: inherit; font-size: 14px; font-weight: 600; background: rgba(225,238,255,.92); color: #061018; cursor: pointer; }
   .io-btn.dim { background: rgba(255,255,255,.08); color: var(--ink); }
@@ -309,7 +312,11 @@
 </aside>
 <div class="io" id="io">
   <div class="io-box">
-    <div class="io-title">백업 · 옮기기</div>
+    <div class="io-title">동기화 · 백업</div>
+    <div class="sync" id="sync" hidden>
+      <div class="sync-state" id="syncState"></div>
+      <button class="io-btn" id="syncBtn">구글로 로그인</button>
+    </div>
     <p class="io-desc">아래 코드를 복사해서 다른 기기에 붙여넣고 <b>가져오기</b>를 누르면 똑같은 지구가 돼요.</p>
     <textarea id="ioText" spellcheck="false" autocapitalize="off" autocomplete="off"></textarea>
     <div class="io-row">
@@ -319,7 +326,7 @@
     </div>
   </div>
 </div>
-<div class="ver">v14 · 12/02</div>
+<div class="ver">v15 · 12/02</div>
 <div class="toast" id="toast"></div>
 
 <section class="sheet" id="compose" aria-label="메모 쓰기">
@@ -353,6 +360,8 @@ import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
    상수
    ========================================================================= */
 const STORAGE_KEY = 'myearth.v1';
+const STAMP_KEY = 'myearth.v1.t';   // 이 기기에서 마지막으로 저장한 시각 (동기화 비교용)
+let onSaved = null;                  // 클라우드 동기화가 저장 때마다 끼어드는 자리
 const TEX_BASE = 'https://cdn.jsdelivr.net/gh/mrdoob/three.js@r160/examples/textures/planets/';
 const SIM_T = 0.7;                // AI 임베딩 유사도가 이 값 이상이면 같은 주제(같은 색). 높을수록 엄격 → 색이 다양해짐
 const MAX_SHADER_LIGHTS = 120;    // 지표면 셰이더에 직접 그리는 최대 빛 개수
@@ -650,7 +659,8 @@ function loadState() {
   return { memos: [], regions: [] };
 }
 function saveState() {
-  try { localStorage.setItem(STORAGE_KEY, JSON.stringify(state)); } catch (e) { console.warn('저장 실패', e); }
+  try { localStorage.setItem(STORAGE_KEY, JSON.stringify(state)); localStorage.setItem(STAMP_KEY, String(Date.now())); } catch (e) { console.warn('저장 실패', e); }
+  if (onSaved) onSaved();
 }
 const state = loadState();
 
@@ -1569,7 +1579,7 @@ $('ioCopy').addEventListener('click', async () => {
 $('ioImport').addEventListener('click', () => {
   let d; try { d = decodeBackup(ioText.value); } catch (e) { toast('코드가 올바르지 않아요'); return; }
   if (!confirm(`이 기기의 지구를 코드 내용(빛 ${d.memos.length}개)으로 바꿀까요?`)) return;
-  try { localStorage.setItem(STORAGE_KEY, JSON.stringify(d)); } catch (e) { toast('저장 실패'); return; }
+  try { localStorage.setItem(STORAGE_KEY, JSON.stringify(d)); localStorage.setItem(STAMP_KEY, String(Date.now())); } catch (e) { toast('저장 실패'); return; }
   location.reload();
 });
 $('notesBtn').addEventListener('click', () => { selecting = false; sel.clear(); barMode = 'main'; renderNotes(); openSheet(notesPanel); $('notesList').scrollTop = 0; });
@@ -1983,6 +1993,117 @@ Promise.all([
 setTimeout(initAI, 1200);
 // 텍스처가 느려도 UI는 열어준다
 setTimeout(() => document.body.classList.add('ready'), 4000);
+
+
+/* =========================================================================
+   클라우드 동기화 (Firebase) — 구글 로그인 한 계정끼리 노트북·폰의 메모가 자동으로 같아져요.
+   FIREBASE_CONFIG가 비어 있으면 이 부분은 꺼져 있고, 예전처럼 이 기기에만 저장돼요.
+   메모는 계정(uid)마다 따로 저장되고, 본인 것만 읽고 쓸 수 있어요 (Firestore 규칙).
+   ========================================================================= */
+const FIREBASE_CONFIG = { apiKey: '', authDomain: '', projectId: '', appId: '' };
+const FB_VER = '10.14.1';
+const SYNC_UID_KEY = 'myearth.sync.uid', DEVICE_KEY = 'myearth.device';
+const sync = { on: !!FIREBASE_CONFIG.apiKey, user: null, api: null, ref: null, unsub: null, timer: null, applying: false, ready: false, auth: null };
+const deviceId = (() => {
+  try { let d = localStorage.getItem(DEVICE_KEY); if (!d) { d = Math.random().toString(36).slice(2, 10); localStorage.setItem(DEVICE_KEY, d); } return d; }
+  catch (e) { return Math.random().toString(36).slice(2, 10); }
+})();
+const syncEl = $('sync'), syncStateEl = $('syncState'), syncBtn = $('syncBtn');
+const lsGet = k => { try { return localStorage.getItem(k); } catch (e) { return null; } };
+const lsSet = (k, v) => { try { localStorage.setItem(k, v); } catch (e) {} };
+function syncUI(msg) {
+  if (!sync.on) return;
+  syncEl.hidden = false;
+  if (sync.user) {
+    syncStateEl.textContent = (msg || '동기화 중이에요') + ' · ' + (sync.user.email || '로그인됨');
+    syncBtn.textContent = '로그아웃';
+  } else {
+    syncStateEl.textContent = msg || '로그인하면 이 지구가 노트북·폰에서 똑같이 보이고, 메모를 쓰고 지울 때마다 자동으로 바뀌어요.';
+    syncBtn.textContent = '구글로 로그인';
+  }
+}
+const parseSynced = str => { const d = JSON.parse(str); if (!Array.isArray(d.memos) || !Array.isArray(d.regions)) throw new Error('bad'); return d; };
+function unionById(a, b) { const m = new Map(); for (const i of [...a, ...b]) m.set(i.id, i); return [...m.values()]; }
+function applyRemote(d, stamp) {
+  if (merging) { setTimeout(() => applyRemote(d, stamp), 1500); return; }   // 합치기 애니메이션이 끝난 뒤에 반영
+  sync.applying = true;
+  state.memos = d.memos; state.regions = d.regions;
+  state.memos.forEach(m => { if (!Array.isArray(m.tokens)) m.tokens = tokenize(m.text || ''); });
+  lsSet(STORAGE_KEY, JSON.stringify(state)); lsSet(STAMP_KEY, String(stamp));
+  rebuildWorld();
+  if (notesPanel.classList.contains('on')) renderNotes();
+  sync.applying = false;
+}
+async function pushNow() {
+  clearTimeout(sync.timer); sync.timer = null;
+  if (!sync.user || !sync.ready) return;
+  const stamp = Number(lsGet(STAMP_KEY)) || Date.now();
+  try {
+    await sync.api.setDoc(sync.ref, { payload: JSON.stringify({ memos: state.memos, regions: state.regions }), updatedAt: stamp, device: deviceId });
+    syncUI('동기화됐어요');
+  } catch (e) { console.warn('동기화 실패', e); syncUI('동기화에 실패했어요. 인터넷을 확인해주세요'); }
+}
+function onSnapshotData(snap) {
+  if (!sync.user) return;
+  const first = !sync.ready;
+  if (!snap.exists()) { sync.ready = true; lsSet(SYNC_UID_KEY, sync.user.uid); pushNow(); return; }
+  if (snap.metadata.hasPendingWrites) return;
+  const data = snap.data();
+  let remote; try { remote = parseSynced(data.payload); } catch (e) { syncUI('클라우드 데이터를 읽지 못했어요'); return; }
+  if (first) {
+    const prev = lsGet(SYNC_UID_KEY), localHas = state.memos.length > 0;
+    sync.ready = true;
+    if (prev && prev !== sync.user.uid) { applyRemote(remote, data.updatedAt || Date.now()); }                 // 다른 계정이 쓰던 기기: 섞지 않고 이 계정 것만
+    else if (!prev && localHas) { applyRemote({ memos: unionById(remote.memos, state.memos), regions: unionById(remote.regions, state.regions) }, Date.now()); lsSet(SYNC_UID_KEY, sync.user.uid); pushNow(); toast('이 기기의 메모를 클라우드와 합쳤어요'); return; }
+    else if ((data.updatedAt || 0) > (Number(lsGet(STAMP_KEY)) || 0)) applyRemote(remote, data.updatedAt || Date.now());
+    else if ((Number(lsGet(STAMP_KEY)) || 0) > (data.updatedAt || 0)) { lsSet(SYNC_UID_KEY, sync.user.uid); pushNow(); return; }
+    lsSet(SYNC_UID_KEY, sync.user.uid); syncUI('동기화됐어요'); return;
+  }
+  if (data.device === deviceId || sync.timer) return;        // 내가 쓴 것이거나, 내 변경이 곧 올라갈 참이면 무시
+  if (data.payload === JSON.stringify({ memos: state.memos, regions: state.regions })) return;
+  applyRemote(remote, data.updatedAt || Date.now());
+  syncUI('다른 기기의 변경을 가져왔어요');
+}
+async function initSync() {
+  if (!sync.on) return;
+  $('ioBtn').textContent = '동기화';
+  syncUI();
+  let A, F, App;
+  try {
+    const base = `https://www.gstatic.com/firebasejs/${FB_VER}/`;
+    [App, A, F] = await Promise.all([import(base + 'firebase-app.js'), import(base + 'firebase-auth.js'), import(base + 'firebase-firestore.js')]);
+  } catch (e) { syncUI('지금은 클라우드에 연결할 수 없어요'); return; }
+  const app = App.initializeApp(FIREBASE_CONFIG);
+  const auth = A.getAuth(app), db = F.getFirestore(app);
+  sync.auth = auth; sync.api = { setDoc: F.setDoc, signOut: A.signOut };
+  onSaved = () => { if (sync.user && sync.ready && !sync.applying) { clearTimeout(sync.timer); sync.timer = setTimeout(pushNow, 700); } };
+  A.onAuthStateChanged(auth, user => {
+    if (sync.unsub) { sync.unsub(); sync.unsub = null; }
+    sync.ready = false; sync.user = user || null;
+    if (!user) { syncUI(); return; }
+    sync.ref = F.doc(db, 'users', user.uid);
+    syncUI('불러오는 중이에요');
+    sync.unsub = F.onSnapshot(sync.ref, onSnapshotData, e => { console.warn(e); syncUI('동기화 권한 오류예요. 다시 로그인해보세요'); });
+  });
+  syncBtn.addEventListener('click', async () => {
+    if (sync.user) {
+      if (!confirm('로그아웃하면 이 기기의 메모는 지워져요. (클라우드에는 그대로 남아 있어서 다시 로그인하면 돌아와요)')) return;
+      await pushNow();
+      await sync.api.signOut(auth);
+      lsSet(STORAGE_KEY, JSON.stringify({ memos: [], regions: [] })); lsSet(STAMP_KEY, '0');
+      try { localStorage.removeItem(SYNC_UID_KEY); } catch (e) {}
+      location.reload();
+      return;
+    }
+    const provider = new A.GoogleAuthProvider();
+    try { await A.signInWithPopup(auth, provider); }
+    catch (e) {
+      if (e && (e.code === 'auth/popup-blocked' || e.code === 'auth/operation-not-supported-in-this-environment')) { try { await A.signInWithRedirect(auth, provider); } catch (e2) { toast('로그인할 수 없었어요'); } }
+      else if (!e || (e.code !== 'auth/popup-closed-by-user' && e.code !== 'auth/cancelled-popup-request')) toast('로그인할 수 없었어요');
+    }
+  });
+}
+initSync();
 
 // 디버그/확장용
 window.MYEARTH = { scene, earth, clouds, atmo, renderer, camera, state, analyzeMemo, placeMemo, tokenize, similarity, addMemo, runMerge, related };
