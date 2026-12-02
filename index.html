@@ -478,7 +478,7 @@ function nextColorIdx(regions) {
 }
 
 /** 새 빛은 기존 빛들과 일정 거리 이상 떨어진, 너무 멀지는 않은 자리에 놓는다. */
-const MIN_GAP = 0.34;   // 라디안(약 19°) — 합치는 모습이 분간되도록 서로 충분히 떨어뜨린다
+const MIN_GAP = 0.2;    // 라디안(약 11°) — 합치는 모습이 분간될 만큼, 너무 멀지 않게
 function scatterPos(state) {
   const allVecs = state.memos.map(m => latLonToVec3(m.lat, m.lon));
   if (!allVecs.length) return offsetOnSphere(latLonToVec3(ANCHORS[0][0], ANCHORS[0][1]), Math.random() * 0.01, Math.random() * Math.PI * 2);
@@ -491,7 +491,7 @@ function scatterPos(state) {
       v = offsetOnSphere(latLonToVec3(la, lo), Math.random() * 0.12, Math.random() * Math.PI * 2);
     } else v = latLonToVec3(-45 + Math.random() * 110, -180 + Math.random() * 360);
     const d = Math.min(...allVecs.map(o => angleBetween(o, v)));
-    if (d >= MIN_GAP) { ok.push(v); if (d <= MIN_GAP * 2) near.push(v); }
+    if (d >= MIN_GAP) { ok.push(v); if (d <= MIN_GAP * 1.7) near.push(v); }
     if (d > bestD) { bestD = d; best = v; }
   }
   const pool = near.length ? near : ok;
@@ -501,17 +501,20 @@ function scatterPos(state) {
 /** 분석 결과로 실제 위치(위도/경도)와 지역을 정한다. */
 function placeMemo(analysis, state) {
   let region = analysis.regionId ? state.regions.find(r => r.id === analysis.regionId) : null;
-  let pos;
+  let pos, pending = false;
   if (region && region.merged) {
-    // 이미 하나의 영토가 된 지역: 그 영토 안에 자리 잡는다
-    const home = latLonToVec3(region.lat, region.lon);
-    const count = state.memos.filter(m => m.regionId === region.id).length;
+    // 이미 영토가 된 지역과 관련된 메모: 영토 안이 아니라 주변에 따로 놓고, 합치기를 누르면 날아가서 합쳐진다
+    const members = state.memos.filter(m => m.regionId === region.id && !m.pending);
+    const cv = new THREE.Vector3();
+    members.forEach(m => cv.add(latLonToVec3(m.lat, m.lon)));
+    const home = cv.lengthSq() > 1e-6 ? cv.normalize() : latLonToVec3(region.lat, region.lon);
     const allVecs = state.memos.map(m => latLonToVec3(m.lat, m.lon));
-    for (let i = 0; i < 30 && !pos; i++) {
-      const c = offsetOnSphere(home, 0.012 + Math.random() * (0.03 + Math.sqrt(count) * 0.012), Math.random() * Math.PI * 2);
-      if (allVecs.every(o => angleBetween(o, c) > 0.015)) pos = c;
+    for (let i = 0; i < 60 && !pos; i++) {
+      const c = offsetOnSphere(home, 0.28 + Math.random() * 0.22, Math.random() * Math.PI * 2);
+      if (allVecs.every(o => angleBetween(o, c) > 0.14)) pos = c;
     }
-    pos = pos || offsetOnSphere(home, 0.04, Math.random() * Math.PI * 2);
+    pos = pos || offsetOnSphere(home, 0.4, Math.random() * Math.PI * 2);
+    pending = true;
   } else pos = scatterPos(state);
   const [lat, lon] = vec3ToLatLon(pos);
   let newRegion = null;
@@ -522,7 +525,7 @@ function placeMemo(analysis, state) {
     };
     region = newRegion;
   }
-  return { lat, lon, regionId: region.id, newRegion };
+  return { lat, lon, regionId: region.id, newRegion, pending };
 }
 
 /* =========================================================================
@@ -878,7 +881,7 @@ function rebuildWorld() {
     const r = regionById(m.regionId);
     const vec = latLonToVec3(m.lat, m.lon);
     const color = colorOf(r ? r.colorIdx : 0);
-    const isCountry = !!r?.merged;
+    const isCountry = !!r?.merged && !m.pending;
     const quad = surfaceQuad(glowTex, isCountry ? 0.085 : 0.07, color, 0.85);
     placeOnSurface(quad, vec, 0.004);
     lightsGroup.add(quad);
@@ -888,13 +891,15 @@ function rebuildWorld() {
   // 국가
   for (const { region, memos } of stats.values()) {
     if (!region.merged) continue;
+    const members = memos.filter(m => !m.pending);
+    if (!members.length) continue;
     const c = new THREE.Vector3();
-    memos.forEach(m => c.add(latLonToVec3(m.lat, m.lon)));
+    members.forEach(m => c.add(latLonToVec3(m.lat, m.lon)));
     c.normalize();
     let spread = 0;
-    memos.forEach(m => { spread = Math.max(spread, angleBetween(c, latLonToVec3(m.lat, m.lon))); });
+    members.forEach(m => { spread = Math.max(spread, angleBetween(c, latLonToVec3(m.lat, m.lon))); });
     const color = colorOf(region.colorIdx);
-    const size = 0.32 + spread * 2.2 + Math.min(memos.length, 40) * 0.006;
+    const size = 0.32 + spread * 2.2 + Math.min(members.length, 40) * 0.006;
     const big = surfaceQuad(glowTex, size, color, 0.38);
     placeOnSurface(big, c, 0.006);
     big.userData.base = 0.38;
@@ -952,7 +957,7 @@ function updateHud(stats = regionStats()) {
   if (aiState === 'loading' && aiPct > 0 && aiPct < 100) t += (t ? '  ·  ' : '') + `AI 준비 중 ${aiPct}%`;
   document.getElementById('stats').textContent = t;
   document.body.classList.toggle('empty', n === 0);
-  const mergeable = [...stats.values()].filter(s => !s.region.merged && s.memos.length >= 2).length;
+  const mergeable = [...stats.values()].filter(s => s.region.merged ? s.memos.some(m => m.pending) : s.memos.length >= 2).length;
   document.body.classList.toggle('can-merge', mergeable > 0);
   document.getElementById('mergeBtn').textContent = mergeable ? `합치기 · ${mergeable}` : '합치기';
 }
@@ -1102,6 +1107,7 @@ async function addMemo(text) {
     id: 'm' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6),
     text, tokens: analysis.tokens, emb: analysis.emb, createdAt: Date.now(),
     lat: place.lat, lon: place.lon, regionId: place.regionId,
+    ...(place.pending ? { pending: true } : {}),
   };
   state.memos.push(memo);
   saveState();
@@ -1200,7 +1206,7 @@ function showRegion(memo) {
   $('regionDot').style.background = pal.hex;
   $('regionDot').style.boxShadow = `0 0 12px ${pal.hex}`;
   $('regionTitle').textContent = name ? name : `${pal.name} 지역`;
-  $('regionSub').textContent = `빛 ${memos.length}개` + (isCountry ? '' : memos.length >= 2 ? '  ·  합치기를 누르면 하나의 영토가 돼요' : '');
+  $('regionSub').textContent = `빛 ${memos.length}개` + (isCountry ? (memos.some(m => m.pending) ? '  ·  합치기를 누르면 영토로 합쳐져요' : '') : memos.length >= 2 ? '  ·  합치기를 누르면 하나의 영토가 돼요' : '');
   $('regionBadge').style.display = isCountry ? '' : 'none';
   $('regionBadge').style.color = pal.hex;
   const list = $('regionList');
@@ -1417,7 +1423,7 @@ function stepMerge(now) {
 }
 async function runMerge() {
   if (merging) return;
-  const todo = [...regionStats().values()].filter(s => !s.region.merged && s.memos.length >= 2)
+  const todo = [...regionStats().values()].filter(s => s.region.merged ? s.memos.some(m => m.pending) : s.memos.length >= 2)
     .sort((a, b) => b.memos.length - a.memos.length);
   if (!todo.length) return;
   merging = true;
@@ -1425,14 +1431,22 @@ async function runMerge() {
   document.body.classList.add('merging');
   controls.autoRotate = false;
   for (const { region, memos } of todo) {
-    const home = latLonToVec3(region.lat, region.lon);
-    await flyTo(home, { duration: 1000, distance: fitDistance() * 0.8 });
-    const homeMemo = memos.reduce((b, m) =>
-      angleBetween(latLonToVec3(m.lat, m.lon), home) < angleBetween(latLonToVec3(b.lat, b.lon), home) ? m : b, memos[0]);
-    const placed = [latLonToVec3(homeMemo.lat, homeMemo.lon)];
+    const incremental = !!region.merged;               // 이미 영토가 된 곳에 새 빛이 날아와 합쳐지는 경우
+    const fixed = incremental ? memos.filter(m => !m.pending) : [];
+    const movers = incremental ? memos.filter(m => m.pending) : memos;
+    let home = latLonToVec3(region.lat, region.lon);
+    if (incremental && fixed.length) { const cv = new THREE.Vector3(); fixed.forEach(m => cv.add(latLonToVec3(m.lat, m.lon))); if (cv.lengthSq() > 1e-6) home = cv.normalize(); }
+    await flyTo(home, { duration: 1000, distance: fitDistance() * (incremental ? 1.1 : 0.8) });
+    let homeMemo = null, placed;
+    if (incremental) placed = fixed.map(m => latLonToVec3(m.lat, m.lon));
+    else {
+      homeMemo = memos.reduce((b, m) =>
+        angleBetween(latLonToVec3(m.lat, m.lon), home) < angleBetween(latLonToVec3(b.lat, b.lon), home) ? m : b, memos[0]);
+      placed = [latLonToVec3(homeMemo.lat, homeMemo.lon)];
+    }
     const spread = 0.03 + Math.sqrt(memos.length) * 0.012;
     const items = [];
-    for (const m of memos) {
+    for (const m of movers) {
       if (m === homeMemo) continue;
       let to = null;
       for (let i = 0; i < 30 && !to; i++) {
@@ -1458,6 +1472,7 @@ async function runMerge() {
     for (const it of items) disposeTail(it.tail);
     for (const it of items) { const [la, lo] = vec3ToLatLon(it.to); it.memo.lat = la; it.memo.lon = lo; }
     region.merged = true;
+    movers.forEach(m => { delete m.pending; });
     saveState();
     rebuildWorld();
     linkGroup.visible = true;
