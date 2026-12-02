@@ -288,7 +288,7 @@
     </div>
   </div>
 </div>
-<div class="ver">v7 · 12/02</div>
+<div class="ver">v8 · 12/02</div>
 <div class="toast" id="toast"></div>
 
 <section class="sheet" id="compose" aria-label="메모 쓰기">
@@ -323,7 +323,7 @@ import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
    ========================================================================= */
 const STORAGE_KEY = 'myearth.v1';
 const TEX_BASE = 'https://cdn.jsdelivr.net/gh/mrdoob/three.js@r160/examples/textures/planets/';
-const SIM_T = 0.45;               // AI 임베딩 유사도가 이 값 이상이면 같은 주제(같은 색)
+const SIM_T = 0.62;               // AI 임베딩 유사도가 이 값 이상이면 같은 주제(같은 색). 높을수록 엄격 → 색이 다양해짐
 const MAX_SHADER_LIGHTS = 120;    // 지표면 셰이더에 직접 그리는 최대 빛 개수
 const PALETTE = [                 // 청록, 블루, 퍼플, 핑크, 오렌지, 골드
   { name: '청록', hex: '#2fe3cf' },
@@ -457,7 +457,7 @@ function dot(a, b) { let s = 0; for (let i = 0; i < a.length; i++) s += a[i] * b
 function related(a, b) {
   if (a.emb && b.emb) { const c = dot(a.emb, b.emb); return { ok: c >= SIM_T, r: c }; }
   const s = similarity(a.tokens, b.tokens);
-  return { ok: s >= 1, r: Math.min(0.99, 0.5 + 0.05 * s) };
+  return { ok: s >= 2, r: Math.min(0.99, 0.5 + 0.05 * s) };   // AI 준비 전에는 겹치는 단어가 2개 이상이어야 같은 주제
 }
 
 /**
