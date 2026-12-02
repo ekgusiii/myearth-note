@@ -82,14 +82,32 @@
     padding: 4px 2px;
   }
   #compose textarea::placeholder { color: rgba(205,218,240,0.32); }
-  .picker { display: flex; align-items: center; gap: 7px; margin-top: 8px; flex-wrap: wrap; }
+  .picker { position: relative; display: flex; align-items: center; gap: 10px; margin-top: 8px; }
   body.editing-memo .picker { display: none; }
-  .pk { width: 20px; height: 20px; border-radius: 50%; border: 0; padding: 0; cursor: pointer; flex: none;
-    background: var(--c); opacity: .62; position: relative; transition: transform .15s ease, opacity .15s ease; }
-  .pk:hover { opacity: .9; }
-  .pk.on { opacity: 1; transform: scale(1.15); box-shadow: 0 0 0 2px rgba(7,12,22,.9), 0 0 0 3.5px rgba(235,242,255,.85), 0 0 14px var(--c); }
-  .pk.auto { background: conic-gradient(#ff5ea8, #ffcd52, #9be564, #2fe3cf, #4f8cff, #9d72ff, #ff5ea8); }
-  .pk-label { font-size: 12px; color: rgba(205,218,240,0.4); margin-left: 2px; }
+  .pk-orb.auto, .pc.auto i { background: conic-gradient(#ff5ea8, #ffcd52, #9be564, #2fe3cf, #4f8cff, #9d72ff, #ff5ea8); }
+  .pk-orb { width: 30px; height: 30px; border-radius: 50%; border: 0; padding: 0; cursor: pointer; flex: none;
+    background: var(--c); box-shadow: 0 0 0 3px rgba(255,255,255,.08), 0 0 16px var(--g, rgba(255,255,255,.18));
+    transition: box-shadow .3s ease, transform .2s ease; }
+  .pk-orb:active { transform: scale(.92); }
+  .pk-orb.bump { animation: pkbump .4s ease; }
+  @keyframes pkbump { 40% { transform: scale(1.25); } }
+  .pk-label { font-size: 13px; color: rgba(205,218,240,0.5); }
+  .pk-pop {
+    position: absolute; left: 0; bottom: 42px; width: 268px; padding: 12px; border-radius: 18px; z-index: 5;
+    display: grid; grid-template-columns: repeat(5, 1fr); gap: 10px 6px;
+    background: rgba(24,34,56,.92); border: 1px solid rgba(255,255,255,.1);
+    -webkit-backdrop-filter: blur(14px); backdrop-filter: blur(14px);
+    box-shadow: 0 10px 30px rgba(0,0,0,.45);
+    opacity: 0; pointer-events: none; transform: scale(.6); transform-origin: left bottom;
+    transition: opacity .25s ease, transform .4s cubic-bezier(.2,1.2,.3,1);
+  }
+  .picker.open .pk-pop { opacity: 1; pointer-events: auto; transform: scale(1); }
+  .pc { display: flex; flex-direction: column; align-items: center; gap: 4px; cursor: pointer; background: none; border: 0; padding: 0; color: inherit; font: inherit;
+    opacity: 0; transform: translateY(6px); transition: opacity .35s ease, transform .35s ease; }
+  .picker.open .pc { opacity: 1; transform: none; }
+  .pc i { width: 28px; height: 28px; border-radius: 50%; background: var(--c); box-shadow: 0 0 12px color-mix(in srgb, var(--c) 50%, transparent); }
+  .pc span { font-size: 10px; color: rgba(205,218,240,.5); }
+  .pc.on i { box-shadow: 0 0 0 2px #0b1220, 0 0 0 3.5px #fff, 0 0 14px var(--c); }
   .row { display: flex; align-items: center; justify-content: space-between; margin-top: 10px; }
   .btn {
     border: 0; background: transparent; color: var(--ink-dim); font: inherit; font-size: 15px;
@@ -296,7 +314,7 @@
     </div>
   </div>
 </div>
-<div class="ver">v11 · 12/02</div>
+<div class="ver">v12 · 12/02</div>
 <div class="toast" id="toast"></div>
 
 <section class="sheet" id="compose" aria-label="메모 쓰기">
@@ -1298,21 +1316,32 @@ function openSheet(el) {
 }
 let pickedColor = null;   // null = AI가 정함
 const pickerEl = $('picker');
-pickerEl.innerHTML = '<button class="pk auto on" data-i="" title="AI가 정해요"></button>' +
-  PALETTE.map((p, i) => `<button class="pk" data-i="${i}" title="${p.name}" style="--c:${p.hex}"></button>`).join('') +
-  '<span class="pk-label" id="pkLabel">AI가 정해요</span>';
+pickerEl.innerHTML = '<button class="pk-orb auto" id="pkOrb" aria-label="색 고르기"></button><span class="pk-label" id="pkLabel">AI가 정해요</span>' +
+  '<div class="pk-pop">' +
+  '<button class="pc auto on" data-i=""><i></i><span>AI</span></button>' +
+  PALETTE.map((p, i) => `<button class="pc" data-i="${i}" style="--c:${p.hex}"><i></i><span>${p.name}</span></button>`).join('') +
+  '</div>';
+const pkOrb = $('pkOrb');
+pkOrb.style.setProperty('--c', 'transparent');
 function setPick(v) {
   pickedColor = v;
-  pickerEl.querySelectorAll('.pk').forEach(b => b.classList.toggle('on', (b.dataset.i === '' ? null : +b.dataset.i) === v));
+  pickerEl.querySelectorAll('.pc').forEach(b => b.classList.toggle('on', (b.dataset.i === '' ? null : +b.dataset.i) === v));
   $('pkLabel').textContent = v == null ? 'AI가 정해요' : PALETTE[v].name;
+  pkOrb.classList.toggle('auto', v == null);
+  if (v == null) { pkOrb.style.removeProperty('background'); pkOrb.style.removeProperty('--g'); }
+  else { pkOrb.style.background = PALETTE[v].hex; pkOrb.style.setProperty('--g', PALETTE[v].hex); }
+  pkOrb.classList.remove('bump'); void pkOrb.offsetWidth; pkOrb.classList.add('bump');
 }
+pkOrb.addEventListener('click', e => { e.stopPropagation(); pickerEl.classList.toggle('open'); });
 pickerEl.addEventListener('click', e => {
-  const b = e.target.closest('.pk'); if (!b) return;
+  const b = e.target.closest('.pc'); if (!b) return;
   setPick(b.dataset.i === '' ? null : +b.dataset.i);
+  setTimeout(() => pickerEl.classList.remove('open'), 160);
 });
+document.addEventListener('click', e => { if (!pickerEl.contains(e.target)) pickerEl.classList.remove('open'); });
 let editingId = null;
 function closeSheets(silent) {
-  document.body.classList.remove('editing-memo');
+  document.body.classList.remove('editing-memo'); pickerEl.classList.remove('open');
   if (editingId) { editingId = null; input.value = ''; saveBtn.textContent = '빛 켜기'; saveBtn.disabled = true; $('charCount').textContent = ''; }
   compose.classList.remove('on'); regionSheet.classList.remove('on'); notesPanel.classList.remove('on');
   selecting = false; sel.clear(); barMode = 'main'; notesPanel.classList.remove('selecting');
