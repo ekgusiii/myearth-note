@@ -480,25 +480,27 @@ function nextColorIdx(regions) {
   return best;
 }
 
-/** 새 빛은 기존 빛들과 일정 거리 이상 떨어진, 너무 멀지는 않은 자리에 놓는다. */
-const MIN_GAP = 0.2;    // 라디안(약 11°) — 합치는 모습이 분간될 만큼, 너무 멀지 않게
+/** 새 빛은 기존 빛들과 최소 거리만 지키고, 그 위로는 가까웠다 멀었다 들쭉날쭉하게 놓는다. */
+const MIN_GAP = 0.16;   // 라디안(약 9°) — 이보다는 가까워지지 않는다
 function scatterPos(state) {
   const allVecs = state.memos.map(m => latLonToVec3(m.lat, m.lon));
   if (!allVecs.length) return offsetOnSphere(latLonToVec3(ANCHORS[0][0], ANCHORS[0][1]), Math.random() * 0.01, Math.random() * Math.PI * 2);
-  const near = [], ok = [];
-  let best = null, bestD = -1;
-  for (let i = 0; i < 120; i++) {
+  // 이번에 노릴 "가장 가까운 이웃까지의 거리": 대체로 가깝지만 가끔 멀리 (약 9° ~ 40°)
+  const target = MIN_GAP * (1 + Math.pow(Math.random(), 1.7) * 3.2);
+  let best = null, bestScore = Infinity;
+  for (let i = 0; i < 160; i++) {
     let v;
-    if (i < 80) {
+    if (i < 80) v = offsetOnSphere(allVecs[Math.floor(Math.random() * allVecs.length)], MIN_GAP + Math.random() * 0.6, Math.random() * Math.PI * 2);
+    else if (i < 120) {
       const [la, lo] = ANCHORS[Math.floor(Math.random() * ANCHORS.length)];
       v = offsetOnSphere(latLonToVec3(la, lo), Math.random() * 0.12, Math.random() * Math.PI * 2);
     } else v = latLonToVec3(-45 + Math.random() * 110, -180 + Math.random() * 360);
     const d = Math.min(...allVecs.map(o => angleBetween(o, v)));
-    if (d >= MIN_GAP) { ok.push(v); if (d <= MIN_GAP * 1.7) near.push(v); }
-    if (d > bestD) { bestD = d; best = v; }
+    if (d < MIN_GAP) continue;
+    const score = Math.abs(d - target) + Math.random() * 0.03;
+    if (score < bestScore) { bestScore = score; best = v; }
   }
-  const pool = near.length ? near : ok;
-  return pool.length ? pool[Math.floor(Math.random() * pool.length)] : best;
+  return best || latLonToVec3(-45 + Math.random() * 110, -180 + Math.random() * 360);
 }
 
 /** 분석 결과로 실제 위치(위도/경도)와 지역을 정한다. */
