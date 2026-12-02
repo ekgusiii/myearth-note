@@ -918,7 +918,9 @@ function regionName(memos) {
 /* 영토 반짝이: 멤버 빛 주변 + 불규칙한 윤곽 안쪽에 흩뿌린 점들이 깜빡인다 */
 const sparkleUni = { time: { value: 0 }, pr: { value: Math.min(window.devicePixelRatio || 1, 2) } };
 const gaussR = () => Math.sqrt(-2 * Math.log(1 - Math.random())) * Math.cos(Math.PI * 2 * Math.random());
-function makeSparkleLand(center, members, spread, color) {
+const countryFx = [];      // 나라별 {rid, u(셰이더 값), quads}
+const scatterFx = { ids: new Set(), fade: 1, sq: 0 };   // 흩어지기 중 영토 연출
+function makeSparkleLand(center, members, spread, color, fx) {
   const n = Math.min(1100, 320 + members.length * 70);
   const pos = new Float32Array(n * 3), size = new Float32Array(n), ph = new Float32Array(n), br = new Float32Array(n), col = new Float32Array(n * 3);
   const mv = members.map(m => latLonToVec3(m.lat, m.lon));
@@ -948,16 +950,17 @@ function makeSparkleLand(center, members, spread, color) {
   g.setAttribute('aBr', new THREE.BufferAttribute(br, 1));
   g.setAttribute('aCol', new THREE.BufferAttribute(col, 3));
   const mat = new THREE.ShaderMaterial({
-    uniforms: sparkleUni, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending,
+    uniforms: fx.u = { time: sparkleUni.time, pr: sparkleUni.pr, ctr: { value: center.clone() }, sq: { value: 0 }, fade: { value: 1 } }, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending,
     vertexShader: /* glsl */`
       attribute float aSize; attribute float aPh; attribute float aBr; attribute vec3 aCol;
-      uniform float time; uniform float pr; varying float vA; varying vec3 vC;
+      uniform float time; uniform float pr; uniform vec3 ctr; uniform float sq; uniform float fade; varying float vA; varying vec3 vC;
       void main(){
         float tw = 0.5 + 0.5 * sin(time * (1.1 + aPh * 1.6) + aPh * 40.0);
         float glint = pow(0.5 + 0.5 * sin(time * (0.5 + aPh) + aPh * 91.0), 10.0);
-        vA = aBr * (0.35 + 0.65 * tw) + glint * 0.9; vC = aCol;
-        gl_PointSize = aSize * pr * (1.0 + glint * 0.8);
-        gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+        vA = (aBr * (0.35 + 0.65 * tw) + glint * 0.9) * fade * (1.0 + sq * 0.8); vC = aCol;
+        gl_PointSize = aSize * pr * (1.0 + glint * 0.8) * (1.0 + sq * 0.4);
+        vec3 pp = mix(position, ctr * 1.0065, sq * 0.2);
+        gl_Position = projectionMatrix * modelViewMatrix * vec4(pp, 1.0);
       }`,
     fragmentShader: /* glsl */`
       varying float vA; varying vec3 vC;
@@ -973,6 +976,7 @@ function makeSparkleLand(center, members, spread, color) {
 }
 
 function rebuildWorld() {
+  countryFx.length = 0;
   // 정리
   for (const g of [lightsGroup, countryGroup, linkGroup]) {
     while (g.children.length) {
@@ -1012,13 +1016,14 @@ function rebuildWorld() {
     const color = colorOf(region.colorIdx);
     const size = 0.32 + spread * 2.2 + Math.min(members.length, 40) * 0.006;
     // 둥근 원 대신: 빛들의 배치를 따라 퍼지는 반짝이 가루가 영토 모양을 만든다
+    const fx = { rid: region.id, u: null, quads: [] }; countryFx.push(fx);
     members.forEach(m => {
       const q = surfaceQuad(glowTex, 0.12 + Math.random() * 0.06, color, 0.16);
       placeOnSurface(q, latLonToVec3(m.lat, m.lon), 0.006);
       q.userData.base = 0.16;
-      countryGroup.add(q);
+      countryGroup.add(q); fx.quads.push(q);
     });
-    countryGroup.add(makeSparkleLand(c, members, spread, color));
+    countryGroup.add(makeSparkleLand(c, members, spread, color, fx));
 
     const el = document.createElement('div');
     el.className = 'label';
@@ -1527,8 +1532,9 @@ notesList.addEventListener('click', e => {
 let merging = false;
 let mergeAnim = null;
 const sleep = ms => new Promise(r => setTimeout(r, ms));
+const backEase = x => { const c1 = 1.3, c3 = c1 + 1; return 1 + c3 * Math.pow(x - 1, 3) + c1 * Math.pow(x - 1, 2); };   // 살짝 지나쳤다 돌아옴
 function mergePathPos(it, ms) {                     // 곡선 경로: 대원 + 완만한 휘어짐 + 물결치는 흔들림
-  const x = THREE.MathUtils.clamp((ms - it.ts) / it.dur, 0, 1), e = it.out ? 1 - Math.pow(1 - x, 2.4) : Math.pow(x, 1.45), sn = Math.sin(Math.PI * x);
+  const x = THREE.MathUtils.clamp((ms - it.ts) / it.dur, 0, 1), e = it.out ? backEase(x) : Math.pow(x, 1.45), sn = Math.sin(Math.PI * x);
   const p = slerp(it.from, it.to, e);
   p.addScaledVector(it.axis, it.curve * it.ang * sn + .014 * sn * Math.sin(x * 9 + it.ph));
   return p.normalize();
@@ -1550,8 +1556,18 @@ function stepMerge(now) {
     pa.needsUpdate = true; ca.needsUpdate = true;
     const x = (ms - it.ts) / it.dur;
     if (x > 0 && x < 1) for (let k = 0; k < 3; k++) spawnSpark(v.clone().add(randTangent(v, .006 * Math.random())), it.color, { life: .7 + Math.random() * .7, v: randTangent(v, .02 * Math.random()), d: 1.4 });
-    if (x >= 1 && !it.arrived) { it.arrived = true; spawnPulse(v, it.color); }
+    if (it.out) {                                    // 흩어질 때: 처음에 커졌다가 줄고, 도착하면 한 번 부푼다
+      if (it.base0 === undefined) it.base0 = it.entry.quad.scale.x;
+      let sc = 1; if (x > 0) sc = 1 + .35 * (1 - (1 - Math.pow(1 - Math.min(1, x * 1.5), 3)));
+      const sl = (ms - (it.ts + it.dur)) / 500; if (sl > 0 && sl < 1) sc *= 1 + .26 * Math.sin(Math.PI * sl);
+      it.entry.quad.scale.setScalar(it.base0 * sc);
+    }
+    if (x >= 1 && !it.arrived) {
+      it.arrived = true; spawnPulse(v, it.color);
+      if (it.out) for (let k = 0; k < 12; k++) spawnSpark(v.clone().add(randTangent(v, .035 * Math.random())), it.color, { life: 1.1 + Math.random() * .6, v: randTangent(v, .006), d: 1.2 });
+    }
   }
+  if (mergeAnim.fadeCountry) { const k = Math.min(1, ms / mergeAnim.fadeCountry); scatterFx.fade = 1 - k * k * (3 - 2 * k); scatterFx.sq = 1 - k; }
   if (mergeAnim.blooms) for (const b of mergeAnim.blooms) if (!b.done && ms >= b.at) { b.done = true; spawnBloom(b.vec, b.color); }
   updateShaderLights(now);
   if (ms >= mergeAnim.duration) { const a = mergeAnim; mergeAnim = null; a.res(); }
@@ -1657,6 +1673,7 @@ async function runMerge() {
 $('mergeBtn').addEventListener('click', runMerge);
 
 /* 흩어지기: 영토가 풀리면서 빛들이 사방으로 퍼진다 (합치기의 반대, 모든 영토가 동시에) */
+const tween = (ms, fn) => new Promise(res => { const t0 = performance.now(); (function f() { const k = Math.min(1, (performance.now() - t0) / ms); fn(k); k < 1 ? requestAnimationFrame(f) : res(); })(); });
 async function runScatter() {
   if (merging) return;
   const todo = [...regionStats().values()].filter(s => s.region.merged && s.memos.filter(m => !m.pending).length >= 2);
@@ -1688,7 +1705,7 @@ async function runScatter() {
       placed.push(to);
       items.push({ memo: m, from: latLonToVec3(m.lat, m.lon), to, entry: lightEntries.find(e => e.memo === m) });
     }
-    prepItems(items, colorOf(region.colorIdx), ri * REGION_STAGGER, { out: true, span: 260, dur: 1000, durv: 700 });
+    prepItems(items, colorOf(region.colorIdx), 0, { out: true, span: 110, dur: 950, durv: 350 });
     return { region, memos, center, items };
   });
   const allItems = plans.flatMap(p => p.items);
@@ -1698,13 +1715,24 @@ async function runScatter() {
   const fly = flyTo(center, { duration: 1100, distance: frameDistance(pts, center) });
   await sleep(250);
 
-  const blooms = plans.map((p, ri) => ({ at: ri * REGION_STAGGER, vec: p.center, color: colorOf(p.region.colorIdx), done: false }));
-  const total = Math.max(...allItems.map(it => it.ts + it.dur));
-  await new Promise(res => { mergeAnim = { items: allItems, blooms, start: performance.now(), duration: total, res }; });
+  // 움찔: 나라가 한 번 움츠러들고, 빛도 가운데 쪽으로 살짝 모인다
+  scatterFx.ids = new Set(plans.map(p => p.region.id));
+  const sq0 = new Map(plans.flatMap(p => p.items.map(it => [it, p.center])));
+  await tween(320, k => {
+    scatterFx.sq = 1 - Math.pow(1 - k, 3);
+    for (const it of allItems) if (it.entry) { const v = slerp(it.from, sq0.get(it), .14 * scatterFx.sq); it.entry.vec.copy(v); placeOnSurface(it.entry.quad, v, 0.004); }
+  });
+  for (const it of allItems) {          // 움츠린 자리에서 출발
+    it.from = slerp(it.from, sq0.get(it), .14).normalize(); it.ang = angleBetween(it.from, it.to);
+    const ax = new THREE.Vector3().crossVectors(it.from, it.to); if (ax.lengthSq() < 1e-8) ax.set(0, 1, 0).cross(it.from); it.axis = ax.normalize();
+  }
+  const total = Math.max(...allItems.map(it => it.ts + it.dur)) + 520;
+  await new Promise(res => { mergeAnim = { items: allItems, blooms: [], start: performance.now(), duration: total, res, fadeCountry: 750 }; });
   await fly;
   for (const it of allItems) disposeTail(it.tail);
   for (const it of allItems) { const [la, lo] = vec3ToLatLon(it.to); it.memo.lat = la; it.memo.lon = lo; }
   for (const p of plans) { p.region.merged = false; p.memos.forEach(m => { delete m.pending; }); }
+  scatterFx.ids.clear(); scatterFx.fade = 1; scatterFx.sq = 0;
   saveState();
   rebuildWorld();
   await sleep(700);
@@ -1795,7 +1823,12 @@ function frame(now) {
   // 국가 빛은 아주 천천히 숨쉰다 (약해지지 않고, 기준 밝기 이상에서만 출렁임)
   const breathe = 1 + 0.12 * (0.5 + 0.5 * Math.sin(now / 1800));
   sparkleUni.time.value = now / 1000;
-  countryGroup.children.forEach(o => { if (o.userData.base) o.material.opacity = o.userData.base * breathe; });
+  for (const fx of countryFx) {
+    const on = scatterFx.ids.has(fx.rid), fd = on ? scatterFx.fade : 1;
+    if (fx.u) { fx.u.fade.value = fd; fx.u.sq.value = on ? scatterFx.sq : 0; }
+    fx.quads.forEach(q => { q.userData.fade = fd; });
+  }
+  countryGroup.children.forEach(o => { if (o.userData.base) o.material.opacity = o.userData.base * breathe * (o.userData.fade ?? 1); });
 
   // 국가 라벨
   if (countryLabels.length) {
