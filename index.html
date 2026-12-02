@@ -326,7 +326,7 @@
     </div>
   </div>
 </div>
-<div class="ver">v15 · 12/02</div>
+<div class="ver">v16 · 12/03</div>
 <div class="toast" id="toast"></div>
 
 <section class="sheet" id="compose" aria-label="메모 쓰기">
@@ -2000,7 +2000,14 @@ setTimeout(() => document.body.classList.add('ready'), 4000);
    FIREBASE_CONFIG가 비어 있으면 이 부분은 꺼져 있고, 예전처럼 이 기기에만 저장돼요.
    메모는 계정(uid)마다 따로 저장되고, 본인 것만 읽고 쓸 수 있어요 (Firestore 규칙).
    ========================================================================= */
-const FIREBASE_CONFIG = { apiKey: '', authDomain: '', projectId: '', appId: '' };
+const FIREBASE_CONFIG = {
+  apiKey: 'AIzaSyD_uECI6kOfBObEqKDdItHdlrpyIbjrqoM',
+  authDomain: 'myearth-df5d5.firebaseapp.com',
+  projectId: 'myearth-df5d5',
+  storageBucket: 'myearth-df5d5.firebasestorage.app',
+  messagingSenderId: '75752440176',
+  appId: '1:75752440176:web:e429f8ee585834eea70fb5'
+};
 const FB_VER = '10.14.1';
 const SYNC_UID_KEY = 'myearth.sync.uid', DEVICE_KEY = 'myearth.device';
 const sync = { on: !!FIREBASE_CONFIG.apiKey, user: null, api: null, ref: null, unsub: null, timer: null, applying: false, ready: false, auth: null };
