@@ -314,7 +314,7 @@
     </div>
   </div>
 </div>
-<div class="ver">v12 · 12/02</div>
+<div class="ver">v13 · 12/02</div>
 <div class="toast" id="toast"></div>
 
 <section class="sheet" id="compose" aria-label="메모 쓰기">
@@ -1173,6 +1173,25 @@ function spawnIgnite(vec, color) {
   fxGroup.add(ring, flash);
   effects.push({ ring, flash, start: performance.now() });
 }
+/** 새 주제가 시작될 때: 어두운 땅 위에 새 지역이 은은하게 피어난다. */
+function spawnBirth(vec, color) {
+  const now = performance.now();
+  const haze = surfaceQuad(glowTex, .02, color, 0); placeOnSurface(haze, vec, .006); fxGroup.add(haze);
+  fxExtra.push({ start: now, dur: 3600, objs: [haze], update: t => {
+    const e = 1 - Math.pow(1 - Math.min(1, t * 1.5), 3);
+    haze.scale.setScalar(.05 + e * .72);
+    haze.material.opacity = .5 * Math.sin(Math.min(1, t * 1.25) * Math.PI * .5) * (1 - Math.pow(t, 2.2));
+  } });
+  [0, 420].forEach((delay, k) => {
+    const r = surfaceQuad(ringTex, .02, color, 0); placeOnSurface(r, vec, .007 + k * .0005); fxGroup.add(r);
+    fxExtra.push({ start: now + delay, dur: 2600, objs: [r], update: t => {
+      const e = 1 - Math.pow(1 - t, 2.6);
+      r.scale.setScalar(.04 + e * (.62 - k * .12));
+      r.material.opacity = .6 * (1 - t) * Math.min(1, t * 6);
+    } });
+  });
+  for (let i = 0; i < 46; i++) setTimeout(() => spawnSpark(vec, color, { v: randTangent(vec, .03 + Math.random() * .09), life: 1.8 + Math.random() * 1.8, d: 1.1 }), Math.random() * 900);
+}
 function stepEffects(now) {
   for (let i = effects.length - 1; i >= 0; i--) {
     const fx = effects[i];
@@ -1284,6 +1303,7 @@ async function addMemo(text, pick) {
     memoAnim.set(memo.id, { start: performance.now() });
     rebuildWorld();
     spawnIgnite(vec, colorOf(region.colorIdx));
+    if (place.newRegion && !place.pending) { spawnBirth(vec, colorOf(region.colorIdx)); toast('새 지역이 태어났어요'); }
     setTimeout(() => memoAnim.delete(memo.id), 2000);
   }, 1100);
 }
