@@ -150,6 +150,15 @@
   .panel-title { font-size: 11px; letter-spacing: 0.32em; font-weight: 600; color: var(--ink-dim); }
   .panel-count { font-size: 12px; color: rgba(205,218,240,0.38); font-variant-numeric: tabular-nums; }
   .panel-actions { display: flex; align-items: baseline; }
+  .io { position: fixed; inset: 0; z-index: 60; display: none; align-items: center; justify-content: center; padding: 20px; background: rgba(0,0,0,.6); }
+  .io.on { display: flex; }
+  .io-box { width: min(440px, 100%); background: rgba(14,17,26,.96); border: 1px solid var(--glass-line); border-radius: 18px; padding: 18px; }
+  .io-title { font-size: 15px; font-weight: 600; margin-bottom: 6px; }
+  .io-desc { margin: 0 0 12px; font-size: 13px; line-height: 1.55; color: var(--ink-dim); }
+  .io-box textarea { width: 100%; height: 130px; resize: none; border-radius: 12px; border: 1px solid var(--glass-line); background: rgba(255,255,255,.04); color: var(--ink); font: 12px/1.4 ui-monospace, Menlo, monospace; padding: 10px; word-break: break-all; }
+  .io-row { display: flex; gap: 8px; margin-top: 12px; }
+  .io-btn { flex: 1; border: 0; border-radius: 999px; padding: 11px 0; font: inherit; font-size: 14px; font-weight: 600; background: rgba(225,238,255,.92); color: #061018; cursor: pointer; }
+  .io-btn.dim { background: rgba(255,255,255,.08); color: var(--ink); }
   .panel-btn { border: 0; background: transparent; color: var(--ink-dim); font: inherit; font-size: 14px; padding: 4px 0 4px 14px; cursor: pointer; }
   .panel .only-sel { display: none; }
   .panel.selecting .only-sel { display: inline; }
@@ -256,6 +265,7 @@
     <span class="panel-title" id="panelTitle">NOTES</span>
     <span class="panel-actions">
       <span class="panel-count" id="notesCount"></span>
+      <button class="panel-btn only-normal" id="ioBtn">백업</button>
       <button class="panel-btn only-normal" id="selBtn">선택</button>
       <button class="panel-btn only-sel" id="selAll">전체</button>
       <button class="panel-btn only-sel" id="selCancel">취소</button>
@@ -265,6 +275,18 @@
   <div class="panel-list" id="notesList"></div>
   <div class="panel-bar" id="panelBar"></div>
 </aside>
+<div class="io" id="io">
+  <div class="io-box">
+    <div class="io-title">백업 · 옮기기</div>
+    <p class="io-desc">아래 코드를 복사해서 다른 기기에 붙여넣고 <b>가져오기</b>를 누르면 똑같은 지구가 돼요.</p>
+    <textarea id="ioText" spellcheck="false" autocapitalize="off" autocomplete="off"></textarea>
+    <div class="io-row">
+      <button class="io-btn" id="ioCopy">복사</button>
+      <button class="io-btn" id="ioImport">가져오기</button>
+      <button class="io-btn dim" id="ioClose">닫기</button>
+    </div>
+  </div>
+</div>
 <div class="toast" id="toast"></div>
 
 <section class="sheet" id="compose" aria-label="메모 쓰기">
@@ -1361,6 +1383,28 @@ async function shareSelected() {
   try { await navigator.clipboard.writeText(text); toast('복사했어요'); } catch (e) { toast('공유할 수 없었어요'); }
 }
 
+/* --- 백업 / 가져오기 --- */
+const ioBox = $('io'), ioText = $('ioText');
+const encodeBackup = () => 'MYEARTH1:' + btoa(unescape(encodeURIComponent(JSON.stringify(state))));
+function decodeBackup(str) {
+  const t = str.trim().replace(/^MYEARTH1:/, '').replace(/\s+/g, '');
+  const d = JSON.parse(decodeURIComponent(escape(atob(t))));
+  if (!Array.isArray(d.memos) || !Array.isArray(d.regions)) throw new Error('bad');
+  return d;
+}
+$('ioBtn').addEventListener('click', () => { ioText.value = encodeBackup(); ioBox.classList.add('on'); });
+$('ioClose').addEventListener('click', () => ioBox.classList.remove('on'));
+$('ioCopy').addEventListener('click', async () => {
+  ioText.value = encodeBackup(); ioText.focus(); ioText.select();
+  try { await navigator.clipboard.writeText(ioText.value); } catch (e) { document.execCommand && document.execCommand('copy'); }
+  toast('복사했어요');
+});
+$('ioImport').addEventListener('click', () => {
+  let d; try { d = decodeBackup(ioText.value); } catch (e) { toast('코드가 올바르지 않아요'); return; }
+  if (!confirm(`이 기기의 지구를 코드 내용(빛 ${d.memos.length}개)으로 바꿀까요?`)) return;
+  try { localStorage.setItem(STORAGE_KEY, JSON.stringify(d)); } catch (e) { toast('저장 실패'); return; }
+  location.reload();
+});
 $('notesBtn').addEventListener('click', () => { selecting = false; sel.clear(); barMode = 'main'; renderNotes(); openSheet(notesPanel); $('notesList').scrollTop = 0; });
 $('notesClose').addEventListener('click', () => closeSheets());
 $('selBtn').addEventListener('click', () => enterSelect());
